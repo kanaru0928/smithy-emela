@@ -168,10 +168,31 @@ with MockUserServiceNotFound {
 
 HTTP 実装自体のテストでは `UserServiceClient` を使い、標準ライブラリの `TestHttp` で送信内容とレスポンスの変換を検証する。
 
-## 生成処理と検証
+## 生成処理と中間表現（IR）
 
-`EmelaPlugin` は `PluginContext` からモデルと設定を読み、型参照と名前を解決してから `FileManifest` に書き出す。Smithy の shape ID、元のメンバー名や列挙値、Emela の識別子を対応付けて保持する。出力ファイル、import、宣言の順序を明示し、同じ入力から同じパスと内容を生成する。
+`EmelaPlugin` は `PluginContext` からモデルと設定を読み、次の流れで生成したファイルを `FileManifest` に書き出す。
 
+```scala
+val unit = SmithyToIR(model, settings)
+val resolved = CollisionAvoidance(unit)
+val files = Renderer(resolved)
+```
+
+[smithy4s の生成処理](https://github.com/disneystreaming/smithy4s/blob/1c7686863d457ff131c5505d2a0cfc75a1f7645b/CONTRIBUTING.md#L55-L92) を参考に、Scala 3 の `case class` と `enum` で独自の IR を定義する。全 namespace の型を `Types` に集約するため、1 回の生成対象全体を 1 つの `CompilationUnit` にまとめる。
+
+| 処理 | 責務 |
+| --- | --- |
+| `SmithyToIR` | Smithy 標準のモデル解析機能を使い、Emela の型、フィールドの省略可否、操作の入出力とエラー、識別子の候補を決める。 |
+| `CollisionAvoidance` | 出力先のモジュールごとに宣言名の衝突を調べ、解決後の `CompilationUnit` を返す。クライアントや設定型の名前も対象にする。 |
+| `Renderer` | 解決済みの IR から出力パスと Emela のソースコードを直接組み立てる。ファイル、import、宣言の順序を明示して出力を再現可能にする。 |
+
+IR では型参照に Smithy の shape ID を使い、出力名が変わっても参照先を維持する。元のメンバー名や列挙値も保持する。例えば `displayName` を Emela の `display_name` に変換しても、通信時の名前を決める際に元の名前を参照できる。
+
+IR の変換は通常の Scala 関数として実装する。汎用的な Emela の構文木や独自のプラグイン機構は導入しない。
+
+## 検証
+
+- MUnit で IR への変換と名前の衝突解決を個別に検証する。同名の型を含むモデルでは、名前の解決後も各フィールドが元の型を参照することを確認する。
 - MUnit でプラグインの検出を引き続き確認し、最小モデルと `MockManifest` を使って出力パスと内容を検証する。namespace 間の相互参照、同名の型、エラーの重複も対象にする。
 - `sbt test` を実行し、生成した全モジュールを import する Emela プロジェクトで `emela check` を通す。
 - `emela test` で、同じ `get_user_name` が成功時に `"Kanaru"` を返し、失敗時に `UserNotFound` を伝えることを確認する。
