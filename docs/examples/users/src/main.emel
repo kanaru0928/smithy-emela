@@ -1,0 +1,44 @@
+import UserService.{UserService}
+import UserServiceTypes.{User, GetUserInput, GetUserOutput, UserNotFound, ClientError}
+
+pub fn get_user_name(id: String) -> String
+  fails UserNotFound | ClientError
+  uses { UserService } {
+  users <- UserService
+  output = users.get_user(GetUserInput(id: id))
+  output.user.name
+}
+
+handler MockUserService: UserService {
+  suspend fn get_user(input, resume) {
+    resume(GetUserOutput(user: User(id: input.id, name: "Kanaru", email: None)))
+  }
+}
+
+@test
+fn success() -> () fails UserNotFound | ClientError {
+  with MockUserService {
+    assert(get_user_name("123") == "Kanaru")
+  }
+}
+
+fn main() {}
+
+handler MockUserServiceNotFound: UserService {
+  suspend fn get_user(input, resume) {
+    fail UserNotFound(message: "User not found")
+  }
+}
+
+@test
+fn missing() -> () fails ClientError {
+  with MockUserServiceNotFound {
+    caught = {
+      get_user_name("123")
+      False
+    } escape {
+      UserNotFound(message) -> message == "User not found"
+    }
+    assert(caught)
+  }
+}

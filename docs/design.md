@@ -2,7 +2,36 @@
 
 Smithy のサービス契約を Emela の `effect` として公開する。アプリケーションは同じ操作を呼び出し、本番では HTTP 通信を行う handler、テストでは型付きの値やエラーを返す handler を選ぶ。これにより、業務ロジックのテストに HTTP レスポンスや JSON を用意する必要がなくなる。
 
+完成条件は、通信仕様を含む Smithy モデルから Emela アプリケーションが呼び出せる HTTP クライアントを生成できること。生成した型・effect・handler を使い、リクエスト送信、応答の復号、エラー変換まで検証する。サーバーとモックの自動生成は対象外とする。
+
 対象は Smithy Build 1.75.1 と Emela 0.29.2。現状のプラグインは検出と実行のみ対応しており、以下は生成予定のコードと利用例を示す。
+
+| 実装時に確認すること | 参照先 |
+| --- | --- |
+| モデルの選択、IR、型変換、命名、診断 | [生成規則](generation.md) |
+| 接続先、HTTP バインディング、エラー処理 | [HTTP クライアント仕様](http.md) |
+| 入出力の見本、実行手順、合格条件 | [検証仕様](verification.md) |
+
+独自の単純型は[専用の型で包む](generation.md#独自の単純型)。接続先は[サービス固有の設定型で渡す](http.md#接続先の渡し方)。生成物は[設定と出力の対応](generation.md#生成対象と設定)で決まる。
+
+## 配布と依存関係
+
+ジェネレーター、コア、AWS ランタイム、汎用 HTTP ライブラリは独立した 4 リポジトリで管理し、それぞれバージョンを付けて配布する。
+
+| リポジトリ | 配布物 | 責務 |
+| --- | --- | --- |
+| `smithy-emela` | Smithy Build プラグイン（JAR） | Scala のジェネレーター、生成仕様、検証用モデルとテスト |
+| `smithy-emela-runtime` | コア（Pome） | プロトコルの共通処理、認証情報を取得する Provider の契約。HTTP の送受信は汎用ライブラリに委譲する |
+| `aws-emela-runtime` | AWS ランタイム（Pome） | AWS の認証情報の自動探索、エンドポイント解決、リクエスト署名。コアに依存する |
+| 汎用 HTTP ライブラリ（名称未定） | 独立した Pome | HTTP のリクエストと応答、バイト列の送受信、実行環境ごとの通信実装。Smithy と AWS には依存しない |
+
+サービス固有の型、操作、設定、ランタイムを呼び出すコードはプラグインが生成し、利用側のプロジェクトでコンパイルする。生成した SDK の実行時に Scala やプラグインの JAR は不要。
+
+コアから AWS ランタイムへの依存は持たせない。自作 API が restJson1 を使うだけで AWS の認証情報探索や署名を要求しない。生成コードが直接 import する Pome は、利用者のプロジェクトで直接依存に指定する。[Pome の依存規則](https://github.com/emela-lang/emela/blob/aa404b0/spec/language/04-modules.md) に従う。
+
+### 認証
+
+認証情報の取得方法はサービス固有の ClientConfig に Provider として渡す。固定値、環境変数、利用者定義の Provider を提供し、AWS 向けには共有プロファイル、ECS、EC2 の IAM ロールを含む自動探索も提供する。取得した認証情報のリクエストへの適用や署名は SDK が担当する。認証不要のサービスでは Provider の指定を求めない。
 
 ## 生成するモジュール
 
@@ -10,10 +39,10 @@ Smithy のサービス契約を Emela の `effect` として公開する。ア�
 
 | パス | モジュール | 内容 |
 | --- | --- | --- |
-| `types.emel` | `Types` | 全 namespace のデータ型、入出力型、エラー型 |
-| `example/users/user_service.emel` | `Example.Users.UserService` | サービスの effect と各操作の宣言。通信仕様が決まっている場合は HTTP クライアントと設定型もここに置く |
+| `user_service_types.emel` | `UserServiceTypes` | 選択したサービスから参照するデータ型、入出力型、エラー型 |
+| `user_service.emel` | `UserService` | サービスの effect と各操作の宣言。通信仕様が決まっている場合は HTTP クライアントと設定型もここに置く |
 
-サービスは namespace の階層を維持する。型は namespace をまたいで相互参照できるため、エラーを含めて `Types` に集約し、型同士の循環 import を避ける。`Types` はサービスや HTTP 実装を import しない。
+1 回の生成で 1 サービスを選ぶ。namespace をまたいで参照する型も、エラーを含めてサービス専用の型モジュールに集約する。依存方向は `UserService` → `UserServiceTypes` に限定し、循環 import を防ぐ。[別の SDK と同名の型を使う例](generation.md#同じ名前の型を区別する方法)も参照。
 
 | Smithy | Emela |
 | --- | --- |
@@ -28,21 +57,21 @@ Smithy のサービス契約を Emela の `effect` として公開する。ア�
 ## サービスとクライアントの命名
 
 Smithy のサービス名を `{Name}` とし、末尾の `Service` は追加も削除もしない。Emela 0.29.2 では import に別名を付けられないため、クライアントと設定型にもサービス名を含める。
-
 | 役割 | 命名規則 | `Weather` の場合 | `UserService` の場合 |
 | --- | --- | --- | --- |
+| 型モジュール | `{Name}Types` | `WeatherTypes` | `UserServiceTypes` |
 | サービス契約（effect） | `{Name}` | `Weather` | `UserService` |
 | HTTP クライアント（handler） | `{Name}Client` | `WeatherClient` | `UserServiceClient` |
 | サービス固有の設定型 | `{Name}ClientConfig` | `WeatherClientConfig` | `UserServiceClientConfig` |
 | テスト用 handler | `Mock{Name}` | `MockWeather` | `MockUserService` |
 
-異なる namespace に同名のサービスがある場合は、この規則だけでは名前の衝突を解消できない。両方を同時に利用する場合の命名方法は未定。
+同名サービスも完全な shape ID で選択できる。出力は SDK ごとに独立させる。1 つのアプリに同名サービスを組み込む場合は[出力モジュールの指定](generation.md#出力モジュールの指定)で区別する。
 
-テスト用 handler は利用者が実装する例でもこの規則に従う。自動生成するかどうかは未定。
+テスト用 handler は利用者が実装する例でもこの規則に従う。
 
 ## 利用例
 
-次のモデルはサービス契約だけを定義する。HTTP メソッドやパス、プロトコルは含まない。
+次のモデルは[実行例の入力](examples/users/users.smithy)で、サービス契約だけを定義する。HTTP メソッドやパス、プロトコルは含まない。
 
 ```smithy
 $version: "2"
@@ -87,7 +116,7 @@ structure UserNotFound {
 
 ### 生成する型とサービス契約
 
-`types.emel` では、省略可能な `email` を `Option[String]` にする。例では通信やデコードの失敗を表すために、モデル外の `ClientError` を追加する案を使う。
+`user_service_types.emel` では、省略可能な `email` を `Option[String]` にする。例では通信やデコードの失敗を表すために、SDK ごとの型モジュールに `ClientError` を生成する。
 
 ```emel
 pub type User(id: String, name: String, email: Option[String])
@@ -98,10 +127,10 @@ pub error UserNotFound(message: String)
 pub error ClientError(message: String)
 ```
 
-`example/users/user_service.emel` は、呼び出し側が必要とする操作とエラーを公開する。
+`user_service.emel` は、呼び出し側が必要とする操作とエラーを公開する。
 
 ```emel
-import Types.{GetUserInput, GetUserOutput, UserNotFound, ClientError}
+import UserServiceTypes.{GetUserInput, GetUserOutput, UserNotFound, ClientError}
 
 pub effect UserService {
   suspend fn get_user(input: GetUserInput) -> GetUserOutput
@@ -112,8 +141,8 @@ pub effect UserService {
 ### アプリケーションからの呼び出し
 
 ```emel
-import Example.Users.UserService.{UserService}
-import Types.{GetUserInput, UserNotFound, ClientError}
+import UserService.{UserService}
+import UserServiceTypes.{GetUserInput, UserNotFound, ClientError}
 
 pub fn get_user_name(id: String) -> String
   fails UserNotFound | ClientError
@@ -126,13 +155,12 @@ pub fn get_user_name(id: String) -> String
 
 ### 本番とテストでの切り替え
 
-本番では、通信仕様に基づく `UserServiceClient` がリクエストの構築、送受信、デコード、エラー変換を担う。以下は handler の選択を示す抜粋で、import、接続設定、呼び出し元のエラー処理は省略している。
+本番では、通信仕様に基づく `UserServiceClient` がリクエストの構築、送受信、デコード、エラー変換を担う。以下では汎用 HTTP ライブラリの JS 向け handler を仮に `FetchTransport` と呼ぶ。
 
 ```emel
-with SystemHttp {
-  with UserServiceClient {
-    get_user_name("123")
-  }
+config = UserServiceClientConfig(endpoint: "https://example.test/api")
+with FetchTransport, UserServiceClient(config: config) {
+  get_user_name("123")
 }
 ```
 
@@ -166,7 +194,7 @@ with MockUserServiceNotFound {
 }
 ```
 
-HTTP 実装自体のテストでは `UserServiceClient` を使い、標準ライブラリの `TestHttp` で送信内容とレスポンスの変換を検証する。
+HTTP 実装自体のテストでは `UserServiceClient` を使い、汎用 HTTP ライブラリのテスト用 handler で送信内容とレスポンスの変換を検証する。
 
 ## 生成処理と中間表現（IR）
 
@@ -178,7 +206,7 @@ val resolved = CollisionAvoidance(unit)
 val files = Renderer(resolved)
 ```
 
-[smithy4s の生成処理](https://github.com/disneystreaming/smithy4s/blob/1c7686863d457ff131c5505d2a0cfc75a1f7645b/CONTRIBUTING.md#L55-L92) を参考に、Scala 3 の `case class` と `enum` で独自の IR を定義する。全 namespace の型を `Types` に集約するため、1 回の生成対象全体を 1 つの `CompilationUnit` にまとめる。
+[smithy4s の生成処理](https://github.com/disneystreaming/smithy4s/blob/1c7686863d457ff131c5505d2a0cfc75a1f7645b/CONTRIBUTING.md#L55-L92) を参考に、Scala 3 の `case class` と `enum` で独自の IR を定義する。選択したサービスと参照先の型を 1 つの `CompilationUnit` にまとめる。
 
 | 処理 | 責務 |
 | --- | --- |
@@ -197,11 +225,9 @@ IR の変換は通常の Scala 関数として実装する。汎用的な Emela 
 - `sbt test` を実行し、生成した全モジュールを import する Emela プロジェクトで `emela check` を通す。
 - `emela test` で、同じ `get_user_name` が成功時に `"Kanaru"` を返し、失敗時に `UserNotFound` を伝えることを確認する。
 
-## 実装前に決めること
+## 完成の判定
 
-- **型と名前** — 独自定義の単純型をラップするか、数値や日時をどの型にするか、予約語と同名の型・列挙子をどう扱うか。複数サービスの `rename` が異なる場合も、共有する `Types` 内では一意の名前が必要になる。
-- **省略可能性** — `@required`、`@default`、`@clientOptional`、`@sparse` を考慮した型とデコード規則を決める。
-- **HTTP とエラー** — 対応プロトコル、接続先と認証設定の渡し方、通信やデコードの失敗を `ClientError` として公開するかを決める。
+[HTTP 入力](examples/users/http.smithy) と [設定](examples/users/smithy-build.json) から生成した 2 ファイルを、必要な Pome に依存する利用者のプロジェクトに加え、[受け入れテスト](verification.md) で送信内容、成功値、モデル上のエラー、通信・復号失敗を検証する。手書きのクライアントやモックへの置き換えでこの判定を代用しない。
 
 ## 参照先
 
