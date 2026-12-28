@@ -1,0 +1,6 @@
+import UserServiceTypes.{GetUserInput, GetUserOutput, UserNotFound, ClientError}
+
+pub effect UserService {
+  suspend fn get_user(input: GetUserInput) -> GetUserOutput
+    fails UserNotFound | ClientError
+}

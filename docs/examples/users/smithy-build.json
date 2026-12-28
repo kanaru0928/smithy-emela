@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "sources": ["http.smithy"],
+  "plugins": {
+    "emela": {
+      "service": "example.users#UserService",
+      "protocol": "aws.protocols#restJson1"
+    }
+  }
+}
