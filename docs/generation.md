@@ -7,7 +7,9 @@
 
 公開名は `emela`。Smithy Build が検証したモデルを [PluginContext](https://github.com/smithy-lang/smithy/blob/1.75.1/smithy-build/src/main/java/software/amazon/smithy/build/PluginContext.java) の `getModel()`、プラグイン設定を `getSettings()` から取得する。入力ファイルを独自に再解析しない。
 
-設定例と選択規則は[生成対象と設定](#生成対象と設定)を参照。出力は `getFileManifest()` が返す [FileManifest](https://github.com/smithy-lang/smithy/blob/1.75.1/smithy-build/src/main/java/software/amazon/smithy/build/FileManifest.java) の `writeFile` に相対パスと本文を渡す。出力のルートを Emela プロジェクトの `src/` に対応させる。パスに `src/` を重ねない。利用側の `Pome.toml`、`main.emel`、テスト用 handler は出力しない。
+設定例と選択規則は[生成対象と設定](#生成対象と設定)を参照。出力は `getFileManifest()` が返す [FileManifest](https://github.com/smithy-lang/smithy/blob/1.75.1/smithy-build/src/main/java/software/amazon/smithy/build/FileManifest.java) の `writeFile` に相対パスと本文を渡す。通常の出力先は Emela プロジェクトの `src/` に対応する。
+`pomeService` を指定した場合だけ、出力先を Pome のルートとして扱い、`Pome.toml` を生成する。
+`main.emel` とテスト用 handler はどちらの場合も出力しない。
 
 ## 生成対象と設定
 
@@ -32,6 +34,7 @@
 | `operations` | resource 経由を含む全操作 | サービス内の完全な操作 ID の配列。空配列や重複は不可。例は `["example.users#GetUser"]` |
 | `module` | サービス名からファイル名を生成 | 出力ファイルの共通部分だけを指定。下記の規則に従う |
 | `awsSdk` | `false` | 真偽値。`true` では [AWS SDK 向けの設定](#aws-sdk-向けの設定)を適用する |
+| `pomeService` | Emela ソース 2 ファイルのみ | `awsSdk: true` のときに AWS モデルのファイル名から `.json` を除いた名前を指定し、[サービス別 Pome](#サービス別-pome) を生成する |
 
 既定の設定では、次の規則でプロトコルを選ぶ。
 
@@ -68,9 +71,22 @@ AWS のモデルと trait 定義を読み込んだ上で、`plugins.emela` に�
 EventStream を使う操作は `effect` に含めるが、HTTP handler はリクエストを送信せずに `ClientError` の `Input` を返す。
 対象モデルの版と操作数は[一括生成の手順](aws-generation.md)を参照。
 
+### サービス別 Pome
+
+上記の設定に `"pomeService": "s3"` を追加すると、`Pome.toml`、`src/lib.emel`、`src/types.emel` を出力する。
+この場合も `module` の検証は行うが、ファイル名と型モジュール名 `Types` は固定する。
+型への参照を描画するときに `Types` を使い、通信上の文字列は変更しない。
+
+`pomeService` は 2 文字以上で `[a-z0-9]+(-[a-z0-9]+)*` に一致する名前とする。
+パッケージ名は `github.com/kanaru0928/aws-sdk-emela/<pomeService>`、ルートモジュール名は `Aws` とハイフン区切りの各語の先頭を大文字にした名前を連結する。
+既存の公開名に合わせて、`dynamodb` は `AwsDynamoDb`、`cloudwatch` は `AwsCloudWatch` とする。
+XML と Query の場合は `xml-emela`、RPC v2 CBOR の場合は `cbor-emela` を直接依存に追加する。
+生成先の親ディレクトリにある `target/aws-emela-runtime` をランタイムと署名用 Pome の参照元にする。
+
 ## 出力モジュールの指定
 
-生成単位は常に 1 サービス。ファイル名の共通部分を `base` とし、出力は `base.emel` と `base_types.emel`。既定の `base` はサービス名の snake_case。任意の `module` は小文字の snake_case（`[a-z][a-z0-9]*(_[a-z][a-z0-9]*)*`）で、ディレクトリ指定は禁止。Emela の予約モジュール名、Pome のエントリー名、無効なモジュール名も拒否する。
+生成単位は常に 1 サービス。
+`pomeService` を省略した場合はファイル名の共通部分を `base` とし、出力は `base.emel` と `base_types.emel`。既定の `base` はサービス名の snake_case。任意の `module` は小文字の snake_case（`[a-z][a-z0-9]*(_[a-z][a-z0-9]*)*`）で、ディレクトリ指定は禁止。Emela の予約モジュール名、Pome のエントリー名、無効なモジュール名も拒否する。
 
 例として `shop#UserService` と `admin#UserService` を個別に生成する場合、後者に `"module": "admin_users"` を指定すると `admin_users.emel` と `admin_users_types.emel` になる。公開する shape 名、effect 名、HTTP の値は変えない。生成したサービスファイル内の import も変更後の型モジュールを参照する。
 

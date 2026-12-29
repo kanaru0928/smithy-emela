@@ -10,7 +10,7 @@ import software.amazon.smithy.model.shapes.{OperationShape, ServiceShape, ShapeI
 import software.amazon.smithy.model.traits.*
 
 private[emela] final class AwsClientExtensionProvider extends ClientExtensionProvider:
-  override val settings = Set("awsSdk")
+  override val settings = Set("awsSdk", "pomeService")
 
   override def create(model: Model, service: ServiceShape, operations: Vector[OperationShape],
       protocols: Set[String], settings: ObjectNode, problems: Diagnostics): Option[ClientExtension] =
@@ -18,10 +18,17 @@ private[emela] final class AwsClientExtensionProvider extends ClientExtensionPro
       if !node.isBooleanNode then problems.add("awsSdk", "provide a boolean")
       node.asBooleanNode.toScala.exists(_.getValue)
     }
+    val pomeService = settings.getMember("pomeService").toScala.flatMap { node =>
+      if !sdk then problems.add("pomeService", "requires awsSdk: true")
+      val name = node.asStringNode.toScala.map(_.getValue)
+        .filter(s => s.length >= 2 && s.matches("[a-z0-9]+(-[a-z0-9]+)*"))
+      if name.isEmpty then problems.add("pomeService", "expected a lowercase AWS model filename without .json")
+      name
+    }
     val required = protocols.exists(AwsClientExtension.protocols) ||
       service.hasTrait(AwsClientExtension.sigV4Id) || service.hasTrait("aws.protocols#awsQueryCompatible")
     Option.when(sdk || (protocols.nonEmpty && required)) {
-      new AwsClientExtension(model, service, operations, sdk, problems)
+      new AwsClientExtension(model, service, operations, sdk, pomeService, problems)
     }
 
 private[emela] case class AwsOperation(
@@ -52,10 +59,12 @@ private object AwsClientExtension:
   )
 
 private[emela] final class AwsClientExtension(
-    model: Model, service: ServiceShape, operations: Vector[OperationShape], val awsSdk: Boolean, problems: Diagnostics
+    model: Model, service: ServiceShape, operations: Vector[OperationShape], val awsSdk: Boolean,
+    pomeService: Option[String], problems: Diagnostics
 ) extends ClientExtension:
   import AwsClientExtension.*
 
+  override def pomeManifest(protocol: String) = pomeService.map(AwsPome.manifest(_, protocol))
   override def flexibleNames = awsSdk
   override def automaticProtocol = awsSdk
   override def handlesHttpTraits = awsSdk
