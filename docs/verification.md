@@ -4,9 +4,10 @@
 
 ## 今すぐ実行できる例
 
-リポジトリルートで Emela 0.29.2 と Node.js を使う。プラグインの実装や実サーバーは不要。
+リポジトリルートで Emela 0.29.2 と Node.js を使う。
 
 ```sh
+(cd docs/examples/users && emela pome install)
 emela check docs/examples/users
 emela test docs/examples/users
 ```
@@ -66,24 +67,14 @@ MUnit の `EmelaPluginSuite` でサービス検出のテストを残す。各入
 
 ## 生成結果の確認
 
-以下の手順は `Std.Http` 版の見本用。汎用 HTTP ライブラリの導入後は、テストプロジェクトの `Pome.toml` に直接利用する依存を追加し、`client_test.emel` を新しい通信 API に移植して同じ 5 ケースを実行する。現行の見本だけでは汎用ライブラリとの結合を確認できない。
-
-MUnit から [http.smithy](examples/users/http.smithy) だけを読み込み、[設定ファイル](examples/users/smithy-build.json) の `plugins.emela` を PluginContext に渡す。出力を検査してから、空の一時ディレクトリに manifest の 2 ファイルを書き出す。次の例で `GENERATED` はその出力先を指す。見本側の型とサービスをコピーしない。
+`sbt test` で `MockManifest` の出力を `target/generated` に保存する。
+下の手順では `smithy-emela-runtime`  v0.1.0と、HTTP の場合だけ `http-client-emela` v0.1.0 を使う。
+HTTP ライブラリの Node.js 実装が外部関数を使うため、テスト用 Pome ではこの依存に限って外部関数を許可する。
 
 ```sh
-set -eu
-: "${GENERATED:?Set GENERATED to the manifest root}"
-example=docs/examples/users
-work=$(mktemp -d)
-mkdir -p "$work/src" "$work/test"
-cp "$example/Pome.toml" "$work/"
-cp "$example/src/main.emel" "$work/src/"
-cp "$GENERATED/user_service_types.emel" "$GENERATED/user_service.emel" "$work/src/"
-cp "$example/client_test.emel" "$work/test/"
-emela check "$work"
-emela test "$work"
+sbt test
+sh docs/examples/users/verify.sh
 ```
 
-契約の 2 件と HTTP の 5 件、計 7 件の成功を確認する。契約のみの入力では client_test.emel を配置せず 2 件を確認する。別モデルでも全生成モジュールを import して検証する。
-
-`sbt test` で上表の生成テストも通す。ビルド設定やサービス登録が変わった場合は `sbt package` と JAR 内のサービス登録・実装クラスを確認する。実行可能な 7 件は GetUser の最小例を対象にしており、上表の全ケースと生成結果の検証がそろって完了となる。
+契約だけの生成で 2 件、HTTP 生成で同じ 2 件と HTTP の 6 件が成功することを確認する。
+HTTP テストはパスの符号化、送信回数、不正な入力、通信失敗、正常応答、モデルエラー、未知のエラー、復号失敗を検証する。

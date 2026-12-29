@@ -2,5 +2,4 @@ pub type GetUserInput(id: String)
 pub type GetUserOutput(user: User)
 pub type User(id: String, name: String, email: Option[String])
 
-pub error ClientError(message: String)
 pub error UserNotFound(message: String)

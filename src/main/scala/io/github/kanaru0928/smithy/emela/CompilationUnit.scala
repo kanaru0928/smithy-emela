@@ -1,0 +1,61 @@
+package io.github.kanaru0928.smithy.emela
+
+import software.amazon.smithy.model.SourceLocation
+import software.amazon.smithy.model.node.Node
+import software.amazon.smithy.model.shapes.{ShapeId, ShapeType}
+import software.amazon.smithy.model.traits.UnitTypeTrait
+
+private[emela] case class Field(
+    id: ShapeId,
+    name: String,
+    wireName: String,
+    target: ShapeId,
+    optional: Boolean,
+    default: Option[Node],
+    enumValue: Option[String | Int],
+    source: SourceLocation
+)
+
+private[emela] case class DataType(
+    id: ShapeId,
+    name: String,
+    kind: ShapeType,
+    fields: Vector[Field],
+    error: Boolean,
+    unknown: String = "Unknown"
+):
+  def declared: Boolean =
+    kind != ShapeType.LIST && kind != ShapeType.MAP && id.getNamespace != "smithy.api"
+
+private[emela] case class Operation(
+    id: ShapeId,
+    name: String,
+    input: ShapeId,
+    output: ShapeId,
+    errors: Vector[ShapeId],
+    http: Option[HttpOperation]
+):
+  def references: Vector[ShapeId] = Vector(input, output) ++ errors
+
+private[emela] case class CompilationUnit(
+    service: ShapeId,
+    module: String,
+    effect: String,
+    operations: Vector[Operation],
+    types: Vector[DataType],
+    protocol: Option[String]
+):
+  lazy val byId = types.map(t => t.id -> t).toMap
+  def declarations = types.filter(_.declared)
+  def typeModule = Names.pascal(module) + "Types"
+  def client = effect + "Client"
+  def config = client + "Config"
+
+private[emela] object Primitive:
+  import ShapeType.*
+  val unit = UnitTypeTrait.UNIT
+  val names = Map(
+    BOOLEAN -> "Bool", STRING -> "String", BYTE -> "Int", SHORT -> "Int",
+    INTEGER -> "Int", LONG -> "Int64", FLOAT -> "Float", DOUBLE -> "Float",
+    BLOB -> "Bytes", TIMESTAMP -> "Instant", DOCUMENT -> "Dynamic"
+  )
