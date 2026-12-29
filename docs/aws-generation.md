@@ -73,7 +73,8 @@ JSON ファイルごとに独立した Smithy Build の projection を作り、�
 ## 生成時の検証範囲
 
 各サービスで 3 ファイルの出力パスと、生成された `effect` の操作数を確認する。
-[TopDownIndex](https://github.com/smithy-lang/smithy/blob/1.75.1/smithy-model/src/main/java/software/amazon/smithy/model/knowledge/TopDownIndex.java) でサービスから参照できる操作を resource 経由も含めて数え、合計 20,985 操作と照合する。
+[TopDownIndex](https://github.com/smithy-lang/smithy/blob/1.75.1/smithy-model/src/main/java/software/amazon/smithy/model/knowledge/TopDownIndex.java) でサービスから参照できる操作を resource 経由も含めて数え、サービスごとに生成結果と照合する。
+入力モデルが空の場合や、入力モデル数と生成したサービス数が一致しない場合も失敗する。
 [HealthLake](https://github.com/aws/api-models-aws/blob/2db75858fb106a3570a7f936172e785c7b2f12c1/models/healthlake/service/2017-07-01/healthlake-2017-07-01.json) に含まれる、サービスが参照しない別名前空間の操作定義 5 件は集計から除く。
 
 失敗があるか件数が合わない場合はコマンドが失敗する。

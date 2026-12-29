@@ -27,8 +27,12 @@ class GenerateAwsSuite extends munit.FunSuite:
            |  },"operations":[{"target":"example#Read"}]},
            |  "example#Read":{"type":"operation"}
            |}}""".stripMargin)
+      interceptMessage[IllegalArgumentException](s"requirement failed: no AWS models in $dir") {
+        GenerateAws.run(dir, traits, output, createOutput = true)
+      }
       val inputs = Seq(model("alpha"), model("beta"))
-      assertEquals(GenerateAws.generate(inputs, traits, output), Map("alpha" -> 1, "beta" -> 1))
+      GenerateAws.run(dir, traits, output, createOutput = true)
+      assertEquals(Files.readString(output.resolve("scripts/services.txt")), "alpha AwsAlpha 1\nbeta AwsBeta 1\n")
       for name <- Seq("alpha", "beta") do
         val pome = Files.readString(output.resolve(s"$name/Pome.toml"))
         assert(pome.contains(s"""module = "Aws${name.capitalize}""""))

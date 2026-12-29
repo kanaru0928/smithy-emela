@@ -12,18 +12,18 @@ import software.amazon.smithy.model.knowledge.TopDownIndex
 import software.amazon.smithy.model.node.Node
 
 object GenerateAws:
-  private val expectedServices = 459
-  private val expectedOperations = 20985
-
   def main(args: Array[String]): Unit =
     val models = Path.of(sys.env.getOrElse("AWS_MODELS", "aws-models")).toAbsolutePath
     val traits = Path.of(sys.env.getOrElse("SMITHY_TRAITS", "traits")).toAbsolutePath
     val output = Path.of(sys.env.getOrElse("SDK_OUTPUT", "sdk/target/generated")).toAbsolutePath
+    run(models, traits, output, sys.env.contains("SDK_OUTPUT"))
+
+  private[emela] def run(models: Path, traits: Path, output: Path, createOutput: Boolean): Unit =
     val inputs = Using.resource(Files.list(models)) { files =>
       files.iterator.asScala.filter(_.getFileName.toString.endsWith(".json")).toVector.sorted
     }
-    require(inputs.size == expectedServices, s"expected $expectedServices AWS models, found ${inputs.size}")
-    if sys.env.contains("SDK_OUTPUT") then
+    require(inputs.nonEmpty, s"no AWS models in $models")
+    if createOutput then
       Files.createDirectories(output.getParent)
       Files.createDirectory(output)
     val logger = Logger.getLogger("software.amazon.smithy.build")
@@ -33,7 +33,6 @@ object GenerateAws:
       generate(inputs, traits, output)
     finally logger.setLevel(previous)
     val total = services.values.sum
-    require(total == expectedOperations, s"expected $expectedOperations operations, found $total")
     val entries = services.toVector.sorted.map { (name, count) => s"$name ${AwsPome.moduleName(name)} $count" }
     FileManifest.create(output).writeFile("scripts/services.txt", entries.mkString("", "\n", "\n"))
     println(s"Generated ${services.size} AWS services, $total operations")
