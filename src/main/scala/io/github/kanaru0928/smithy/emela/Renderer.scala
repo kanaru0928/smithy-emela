@@ -5,9 +5,9 @@ import software.amazon.smithy.model.shapes.{ShapeId, ShapeType}
 
 private[emela] object Renderer:
   def apply(unit: CompilationUnit): Vector[(String, String)] =
-    unit.protocol.filterNot(_ == "aws.protocols#restJson1").foreach { protocol =>
+    unit.protocol.filterNot(Set("aws.protocols#restJson1", "aws.protocols#awsJson1_0", "aws.protocols#awsJson1_1")).foreach { protocol =>
       throw SmithyBuildException(
-        s"${unit.service}: unsupported client protocol $protocol, only restJson1 is implemented")
+        s"${unit.service}: unsupported client protocol $protocol, select a supported protocol")
     }
     val renderer = RendererImpl(unit)
     Vector(
@@ -71,7 +71,7 @@ private final class RendererImpl(unit: CompilationUnit):
       if http then unit.declarations.map(_.name)
       else unit.operations.flatMap(_.references).filterNot(_ == Primitive.unit).map(unit.byId(_).name)
     val (qualified, direct) = names.distinct.sorted.partition(local)
-    val dependencies = if http then RestJsonClient.imports(unit) else Vector.empty
+    val dependencies = if http then HttpClient.imports(unit) else Vector.empty
     val lines = dependencies ++ Vector(runtimeImport) ++
       Option.when(qualified.nonEmpty && direct.isEmpty)(s"import ${unit.typeModule}") ++
       Option.when(direct.nonEmpty)(s"import ${unit.typeModule}.{${direct.mkString(", ")}}")
@@ -83,5 +83,5 @@ private final class RendererImpl(unit: CompilationUnit):
       val errors = op.errors.map(data) :+ runtime
       s"  suspend fn ${op.name}($args) -> $result\n    fails ${errors.mkString(" | ")}"
     }
-    val client = if http then RestJsonClient(unit, ref, runtime) else ""
+    val client = if http then HttpClient(unit, ref, runtime).render else ""
     s"${lines.mkString("\n")}\n\npub effect ${unit.effect} {\n${methods.mkString("\n")}\n}\n$client"

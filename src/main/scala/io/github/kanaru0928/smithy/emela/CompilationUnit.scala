@@ -13,7 +13,8 @@ private[emela] case class Field(
     optional: Boolean,
     default: Option[Node],
     enumValue: Option[String | Int],
-    source: SourceLocation
+    source: SourceLocation,
+    timestamp: Option[String]
 )
 
 private[emela] case class DataType(
@@ -43,7 +44,8 @@ private[emela] case class CompilationUnit(
     effect: String,
     operations: Vector[Operation],
     types: Vector[DataType],
-    protocol: Option[String]
+    protocol: Option[String],
+    version: String
 ):
   lazy val byId = types.map(t => t.id -> t).toMap
   def declarations = types.filter(_.declared)

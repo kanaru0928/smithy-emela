@@ -298,11 +298,32 @@ class EmelaPluginSuite extends munit.FunSuite:
     val explicit = config.dropRight(1) + ""","protocol":"aws.protocols#restJson1"}"""
     assertEquals(generate(model, explicit), files)
     val source = files("weather.emel")
-    assert(source.contains("Http.Greedy") && source.contains("?view=full"))
+    assert(source.contains("Http.Greedy") && source.contains("view=full"))
     assert(source.contains("resume(())") && source.contains("Request.Delete"))
-    assert(source.contains("Dynamic.optional(decode_report)") && source.contains("wireName"))
+    assert(source.contains("decode_report(item)") && source.contains("wireName"))
     assertEquals(source.linesIterator.count(_.startsWith("fn decode_report(")), 1)
     save(files, "weather")
-    rejected(model, """{"service":"example#Weather","operations":["example#Update"]}""",
-      "example#Payload$content", "DOCUMENT")
+    val update = generate(model, """{"service":"example#Weather","operations":["example#Update"]}""")
+    assert(update("weather.emel").contains("RestJson1.encode_document"))
+  }
+
+  test("catalog separates REST bindings from document members") {
+    val model = Model.assembler().addImport(Path.of("src/test/emela/catalog.smithy")).assemble().unwrap()
+    val files = generate(model, """{"service":"example#Catalog","protocol":"aws.protocols#restJson1"}""")
+    val source = files("catalog.emel")
+    assert(source.contains("Http.Greedy"))
+    assert(source.contains("Dynamic.Binary(input.data)"))
+    assert(source.contains("wire_prefix(response.headers"))
+    save(files, "catalog")
+  }
+
+  test("RPC clients use the service name and operation, ignoring REST bindings") {
+    val model = Model.assembler().addImport(example.resolve("http.smithy")).assemble().unwrap()
+    for (protocol, version, module) <- Seq(("awsJson1_0", "Json10", "json_ten"), ("awsJson1_1", "Json11", "json_eleven")) do
+      val config = s"""{"service":"example.users#UserService","module":"$module","protocol":"aws.protocols#$protocol"}"""
+      val files = generate(model, config)
+      val source = files(s"$module.emel")
+      assert(source.contains(s"AwsJson.headers(AwsJson.$version"))
+      assert(!source.contains("/users/"))
+      save(files, module)
   }

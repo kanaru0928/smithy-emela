@@ -1,0 +1,20 @@
+import Client.{TestServer, TestHttp, Response}
+import ServiceModule.{UserService, UserServiceClient, UserServiceClientConfig}
+import ServiceModuleTypes.{GetUserInput, UserNotFound}
+import SmithyEmelaRuntime.{ClientError}
+import Std.Bytes.{Bytes}
+import Std.Http.Request
+import Std.State
+
+fn run_case(status: Int, body: Bytes, headers: List[(String, String)]) {
+  reply = Response(status:, headers:, body:)
+  server = TestServer(respond: |_, _| reply, sent: [])
+  config = UserServiceClientConfig(endpoint: "https://example.test/api/")
+  State.run(server, || with TestHttp, UserServiceClient(config: config) {
+    service <- UserService
+    service.get_user(GetUserInput(id: "a+b")).user.name escape {
+      UserNotFound(message) -> "missing #{message}"
+      ClientError(_, _) -> "client-error"
+    }
+  })
+}
