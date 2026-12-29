@@ -24,11 +24,11 @@ EventStream の 33 操作は呼び出すと送信前に失敗し、ストリー�
 
 ### GitHub Actions での利用
 
-次のステップを追加すると、後続のステップで生成器のディレクトリを `SMITHY_EMELA`、バージョンを `SMITHY_EMELA_VERSION`（例 `v0.1.0`）から取得できます。
+次のステップを追加すると、後続のステップで生成器のディレクトリを `SMITHY_EMELA`、バージョンを `SMITHY_EMELA_VERSION`（例 `v0.1.1`）から取得できます。
 JDK と sbt は別途用意してください。
 
 ```yaml
-- uses: kanaru0928/smithy-emela@v0.1.0
+- uses: kanaru0928/smithy-emela@v0.1.1
 ```
 
 ## 開発
