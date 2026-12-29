@@ -79,6 +79,9 @@ AWS の認証情報取得と署名は [別パッケージの仕様](aws-emela-ru
 
 ### AWS SigV4
 
+この節は `awsSdk` を省略するか `false` にした場合を扱う。
+`true` の場合は [AWS SDK 向けの設定](generation.md#aws-sdk-向けの設定)を参照。
+
 [固定モデル](aws-emela-runtime.md#受け入れテスト) から `operations` で対象を選択する。
 Lambda GetFunction、S3 ListObjectsV2、DynamoDB GetItem、Secrets Manager GetSecretValue、STS GetCallerIdentity、EC2 DescribeInstances、CloudWatch ListMetrics のみ対応する。
 DynamoDB は有効な `module`（例 `dynamo_db`）、CloudWatch は `protocol`（検証時は `smithy.protocols#rpcv2Cbor`）を明示する。

@@ -3,7 +3,7 @@
 Smithy モデルから Emela のソースコードを生成するための Smithy Build プラグインです。
 指定したサービスの型、エラー、操作を表す `effect` を生成します。
 REST JSON、REST XML、AWS JSON 1.0・1.1、AWS Query、EC2 Query、RPC v2 CBOR の [HTTP クライアント](docs/http.md) も生成できます。
-未対応のプロトコルやバインディングを検出すると、ファイルを書き込まずに診断を返します。
+通常の生成では未対応のプロトコルやバインディングを検出すると、ファイルを書き込まずに診断を返します。
 
 生成した契約は [smithy-emela-runtime](https://github.com/kanaru0928/smithy-emela-runtime) の共通エラー `ClientError` を使います。
 モデルエラーは個別の型として生成され、`escape` で共通エラーと区別できます。
@@ -11,8 +11,15 @@ REST JSON、REST XML、AWS JSON 1.0・1.1、AWS Query、EC2 Query、RPC v2 CBOR 
 HTTP クライアントには [http-client-emela](https://github.com/kanaru0928/http-client-emela) も必要です。
 XML と Query には `xml-emela` v0.2.1、RPC v2 CBOR には `cbor-emela` v0.1.0 を直接依存に追加します。
 [HTTP Bearer 認証](docs/design.md#認証) を使えます。
-AWS SigV4 は [対応する 7 操作](docs/design.md#aws-sigv4) で `aws-emela-runtime` を使います。
+既定の設定では AWS SigV4 は [対応する 7 操作](docs/design.md#aws-sigv4) で `aws-emela-runtime` を使います。
 公開版のランタイムを使った[検証手順](docs/verification.md#生成結果の確認)を用意しています。
+
+## AWS SDK の生成
+
+[`"awsSdk": true` の設定](docs/generation.md#aws-sdk-向けの設定)で、固定版の AWS モデル 459 サービス、20,985 操作を対象に SDK のソースを生成できます。
+[一括生成の手順](docs/aws-generation.md)では、操作ごとに SigV4、Bearer、匿名のいずれかを選択します。
+生成したクライアントには `aws-emela-runtime` の未公開の拡張が必要です。
+EventStream の 33 操作は呼び出すと送信前に失敗し、ストリーミングの blob は全体をメモリに保持します。
 
 ## 開発
 

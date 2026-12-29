@@ -1,0 +1,99 @@
+import AwsRuntime
+import Client.{Response, TestHttp, TestServer}
+import Sdk.{AWSSecurityTokenServiceV20110615, AWSSecurityTokenServiceV20110615Client}
+import SdkTypes
+import SmithyEmelaRuntime.Auth
+import Std.Bytes
+import Std.Clock.{TestClock}
+import Std.Instant
+import Std.State
+
+@test
+fn regional_sts_signs_query_request() {
+  now = Instant.parse("2026-01-01T00:00:00.000Z")
+  creds = AwsRuntime.credentials("EXAMPLE", "secret", Some("session"), None)
+  config = Sdk.make_config("eu-west-1", Auth.fixed(creds))
+  reply = Response(
+    status: 200,
+    headers: [],
+    body: Bytes.encode_utf8(
+      "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>",
+    ),
+  )
+  server = TestServer(respond: |_, _| reply, sent: [])
+  (_, after) = State.run(
+    server,
+    || with TestHttp {
+      _ = State.run(
+        now,
+        || with TestClock, AWSSecurityTokenServiceV20110615Client(config:) {
+          client <- AWSSecurityTokenServiceV20110615
+          response = client.get_caller_identity(SdkTypes.GetCallerIdentityRequest())
+          assert Option.map(response.account, |account| account.value) == Some("123")
+        },
+      )
+    },
+  )
+  after.sent match {
+    [req] -> {
+      endpoint = AwsRuntime.Resolved(
+        url: "https://sts.eu-west-1.amazonaws.com",
+        headers: [],
+        region: "eu-west-1",
+        signing_name: "sts",
+      )
+      assert req.url == "https://sts.eu-west-1.amazonaws.com/"
+      assert req.body == Bytes.encode_utf8("Action=GetCallerIdentity&Version=2011-06-15")
+      headers = [("Content-Type", "application/x-www-form-urlencoded")]
+      assert req.headers
+        == AwsRuntime.sign(creds, endpoint, now, "POST", req.url, headers, req.body)
+    }
+    _ -> assert False
+  }
+}
+
+@test
+fn web_identity_omits_aws_credentials() {
+  now = Instant.parse("2026-01-01T00:00:00.000Z")
+  creds = AwsRuntime.credentials("EXAMPLE", "secret", Some("session"), None)
+  config = Sdk.make_config("eu-west-1", Auth.fixed(creds))
+  input = SdkTypes.AssumeRoleWithWebIdentityRequest(
+    role_arn: Some(SdkTypes.ArnType(value: "arn:aws:iam::123456789012:role/example")),
+    role_session_name: Some(SdkTypes.RoleSessionNameType(value: "test")),
+    web_identity_token: Some(SdkTypes.ClientTokenType(value: "web-identity")),
+    provider_id: None,
+    policy_arns: None,
+    policy: None,
+    duration_seconds: None,
+    minimum_session_token_size: None,
+  )
+  reply = Response(
+    status: 200,
+    headers: [],
+    body: Bytes.encode_utf8(
+      "<AssumeRoleWithWebIdentityResponse><AssumeRoleWithWebIdentityResult/></AssumeRoleWithWebIdentityResponse>",
+    ),
+  )
+  server = TestServer(respond: |_, _| reply, sent: [])
+  (_, after) = State.run(
+    server,
+    || with TestHttp {
+      _ = State.run(
+        now,
+        || with TestClock, AWSSecurityTokenServiceV20110615Client(config:) {
+          client <- AWSSecurityTokenServiceV20110615
+          _ = client.assume_role_with_web_identity(input)
+        },
+      )
+    },
+  )
+  after.sent match {
+    [req] -> {
+      assert req.url == "https://sts.eu-west-1.amazonaws.com/"
+      assert req.headers == [("Content-Type", "application/x-www-form-urlencoded")]
+      form = Option.or(Bytes.decode_utf8(req.body), "")
+      assert String.contains(form, "WebIdentityToken=web-identity")
+    }
+    _ -> assert False
+  }
+}

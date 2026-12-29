@@ -1,0 +1,104 @@
+import AwsRuntime
+import Client.{Response, TestHttp, TestServer}
+import Sdk.{AmazonS3, AmazonS3Client}
+import SdkTypes
+import SmithyEmelaRuntime.{ClientError}
+import SmithyEmelaRuntime.Auth
+import Std.Bytes
+import Std.Clock.{TestClock}
+import Std.Instant
+import Std.State
+
+@test
+fn signed_binary_get_and_event_stream_rejection() {
+  now = Instant.parse("2026-01-01T00:00:00.000Z")
+  creds = AwsRuntime.credentials("EXAMPLE", "secret", None, None)
+  config = Sdk.make_config("eu-west-1", Auth.fixed(creds))
+  bucket = Some(SdkTypes.BucketName(value: "example-bucket"))
+  key = Some(SdkTypes.ObjectKey(value: "a/b c"))
+  get = SdkTypes.GetObjectRequest(
+    bucket:,
+    key:,
+    if_match: None,
+    if_modified_since: None,
+    if_none_match: None,
+    if_unmodified_since: None,
+    range: None,
+    response_cache_control: None,
+    response_content_disposition: None,
+    response_content_encoding: None,
+    response_content_language: None,
+    response_content_type: None,
+    response_expires: None,
+    version_id: None,
+    sse_customer_algorithm: None,
+    sse_customer_key: None,
+    sse_customer_key_md5: None,
+    request_payer: None,
+    part_number: None,
+    expected_bucket_owner: None,
+    checksum_mode: None,
+  )
+  select = SdkTypes.SelectObjectContentRequest(
+    bucket:,
+    key:,
+    expression: Some(SdkTypes.Expression(value: "SELECT * FROM S3Object")),
+    expression_type: Some(SdkTypes.Sql),
+    input_serialization: Some(
+      SdkTypes.InputSerialization(
+        csv: None,
+        compression_type: None,
+        json: Some(SdkTypes.JsonInput(type_value: Some(SdkTypes.Document))),
+        parquet: None,
+      ),
+    ),
+    output_serialization: Some(
+      SdkTypes.OutputSerialization(
+        csv: None,
+        json: Some(SdkTypes.JsonOutput(record_delimiter: None)),
+      ),
+    ),
+    sse_customer_algorithm: None,
+    sse_customer_key: None,
+    sse_customer_key_md5: None,
+    request_progress: None,
+    scan_range: None,
+    expected_bucket_owner: None,
+  )
+  body = Option.or(Bytes.from_hex("00ff80"), Bytes.empty())
+  reply = Response(status: 200, headers: [], body:)
+  server = TestServer(respond: |_, _| reply, sent: [])
+  (_, after) = State.run(
+    server,
+    || with TestHttp {
+      _ = State.run(
+        now,
+        || with TestClock, AmazonS3Client(config:) {
+          client <- AmazonS3
+          assert Bytes.to_list(client.get_object(get).body.value) == [0, 255, 128]
+          rejected = {
+            _ = client.select_object_content(select)
+            False
+          } escape {
+            ClientError("SelectObjectContent", SmithyEmelaRuntime.Input) -> True
+          }
+          assert rejected
+        },
+      )
+    },
+  )
+  after.sent match {
+    [req] -> {
+      endpoint = AwsRuntime.Resolved(
+        url: "https://example-bucket.s3.eu-west-1.amazonaws.com",
+        headers: [],
+        region: "eu-west-1",
+        signing_name: "s3",
+      )
+      assert req.url == "https://example-bucket.s3.eu-west-1.amazonaws.com/a/b%20c?x-id=GetObject"
+      assert req.body == Bytes.empty()
+      assert req.headers == AwsRuntime.sign(creds, endpoint, now, "GET", req.url, [], req.body)
+    }
+    _ -> assert False
+  }
+}
