@@ -1,5 +1,6 @@
 package io.github.kanaru0928.smithy.emela
 
+import io.github.kanaru0928.smithy.emela.aws.AwsClientExtension
 import software.amazon.smithy.build.SmithyBuildException
 import software.amazon.smithy.model.Model
 import software.amazon.smithy.model.node.Node
@@ -62,21 +63,24 @@ class AwsModelSuite extends munit.FunSuite:
 
   test("AWS mode selects a deterministic protocol and keeps operation-specific authentication") {
     val unit = convert(""""awsSdk":true""")
+    val aws = unit.extension.asInstanceOf[AwsClientExtension]
     assertEquals(unit.protocol, Some("aws.protocols#awsJson1_0"))
-    assertEquals(unit.signingName, Some("example-auth"))
-    assertEquals(unit.endpointRules, Some("""{"version":"1.0"}"""))
+    assertEquals(aws.signingName, Some("example-auth"))
+    assertEquals(aws.endpointRules, Some("""{"version":"1.0"}"""))
     val byName = unit.operations.map(op => op.id.getName -> op).toMap
     val public = byName("Public")
     val stream = byName("Stream")
     val upload = byName("Upload")
-    assert(!public.sigV4 && !public.bearer)
-    assert(!stream.sigV4 && stream.bearer && stream.eventStream)
-    assert(upload.sigV4 && !upload.bearer && !upload.eventStream)
-    assert(upload.unsignedPayload && upload.checksumRequired)
-    assertEquals(upload.hostPrefix, Some("upload."))
-    assertEquals(upload.staticContextParams, Vector("Active" -> "true", "Mode" -> "data"))
-    assertEquals(upload.operationContextParams, Vector("ResourceArnList" -> "keys(RequestItems)"))
-    assertEquals(unit.byId(upload.input).fields.flatMap(_.contextParam), Vector("ResourceArn"))
+    val streamInfo = aws.operation(stream.id)
+    val uploadInfo = aws.operation(upload.id)
+    assert(!aws.operation(public.id).sigV4 && !public.bearer)
+    assert(!streamInfo.sigV4 && stream.bearer && streamInfo.eventStream)
+    assert(uploadInfo.sigV4 && !upload.bearer && !uploadInfo.eventStream)
+    assert(uploadInfo.unsignedPayload && uploadInfo.checksumRequired)
+    assertEquals(uploadInfo.hostPrefix, Some("upload."))
+    assertEquals(uploadInfo.staticContextParams, Vector("Active" -> "true", "Mode" -> "data"))
+    assertEquals(uploadInfo.operationContextParams, Vector("ResourceArnList" -> "keys(RequestItems)"))
+    assertEquals(unit.byId(upload.input).fields.flatMap(field => aws.contextParam(field.id)), Vector("ResourceArn"))
     val explicit = convert(""""awsSdk":true,"protocol":"aws.protocols#awsJson1_1"""")
     assertEquals(explicit.protocol, Some("aws.protocols#awsJson1_1"))
   }

@@ -14,9 +14,7 @@ private[emela] case class Field(
     default: Option[Node],
     enumValue: Option[String | Int],
     source: SourceLocation,
-    timestamp: Option[String],
-    xml: XmlInfo,
-    contextParam: Option[String] = None
+    timestamp: Option[String]
 )
 
 private[emela] case class DataType(
@@ -25,8 +23,6 @@ private[emela] case class DataType(
     kind: ShapeType,
     fields: Vector[Field],
     error: Boolean,
-    xml: XmlInfo,
-    queryError: Option[String],
     unknown: String = "Unknown"
 ):
   def declared: Boolean =
@@ -40,14 +36,7 @@ private[emela] case class Operation(
     output: ShapeId,
     errors: Vector[ShapeId],
     bearer: Boolean,
-    sigV4: Boolean,
-    http: Option[HttpOperation],
-    hostPrefix: Option[String] = None,
-    unsignedPayload: Boolean = false,
-    checksumRequired: Boolean = false,
-    eventStream: Boolean = false,
-    staticContextParams: Vector[(String, String)] = Vector.empty,
-    operationContextParams: Vector[(String, String)] = Vector.empty
+    http: Option[HttpOperation]
 ):
   def references: Vector[ShapeId] = Vector(input, output) ++ errors
 
@@ -59,14 +48,8 @@ private[emela] case class CompilationUnit(
     types: Vector[DataType],
     protocol: Option[String],
     version: String,
-    namespace: Option[String],
-    noWrapping: Boolean,
-    queryCompatible: Boolean,
-    signingName: Option[String] = None,
-    endpointRules: Option[String] = None,
-    awsSdk: Boolean = false
+    extension: ClientExtension = ClientExtension.default
 ):
-  def sigV4 = operations.exists(_.sigV4)
   def bearer = operations.exists(_.bearer)
   lazy val byId = types.map(t => t.id -> t).toMap
   def declarations = types.filter(_.declared)

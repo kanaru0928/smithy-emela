@@ -22,7 +22,7 @@ private final class RendererImpl(unit: CompilationUnit):
 
   private def standard(name: String): String =
     if !Names.standardModules(name) then name
-    else if unit.awsSdk && qualifiedImports(name) then
+    else if unit.extension.flexibleNames && qualifiedImports(name) then
       imports += s"import Std.$name"
       s"$name.$name"
     else
@@ -76,13 +76,14 @@ private final class RendererImpl(unit: CompilationUnit):
     val names =
       if http then unit.declarations.map(_.name)
       else unit.operations.flatMap(_.references).filterNot(_ == Primitive.unit).map(unit.byId(_).name)
-    def qualify(name: String): Boolean = unit.awsSdk || local(name)
+    def qualify(name: String): Boolean = unit.extension.flexibleNames || local(name)
     val (qualified, direct) = names.distinct.sorted.partition(qualify)
-    val dependencies = if http then HttpClient.imports(unit) else Vector.empty
+    def ref(name: String) = if qualify(name) then s"${unit.typeModule}.$name" else name
+    val httpClient = Option.when(http)(unit.extension.httpClient(unit, ref, runtime))
+    val dependencies = httpClient.toVector.flatMap(_.imports)
     val lines = dependencies ++ Vector(runtimeImport) ++
       Option.when(qualified.nonEmpty && direct.isEmpty)(s"import ${unit.typeModule}") ++
       Option.when(direct.nonEmpty)(s"import ${unit.typeModule}.{${direct.mkString(", ")}}")
-    def ref(name: String) = if qualify(name) then s"${unit.typeModule}.$name" else name
     def data(id: ShapeId) = ref(unit.byId(id).name)
     val methods = unit.operations.map { op =>
       val args = if op.input == Primitive.unit then "" else s"input: ${data(op.input)}"
@@ -90,5 +91,5 @@ private final class RendererImpl(unit: CompilationUnit):
       val errors = op.errors.map(data) :+ runtime
       s"  suspend fn ${op.name}($args) -> $result\n    fails ${errors.mkString(" | ")}"
     }
-    val client = if http then HttpClient(unit, ref, runtime).render else ""
+    val client = httpClient.fold("")(_.render)
     s"${lines.mkString("\n")}\n\npub effect ${unit.effect} {\n${methods.mkString("\n")}\n}\n$client"

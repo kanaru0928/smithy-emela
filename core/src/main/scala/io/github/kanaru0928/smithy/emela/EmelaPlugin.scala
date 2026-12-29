@@ -9,7 +9,8 @@ final class EmelaPlugin extends SmithyBuildPlugin:
     val model = context.getModel
     val settings = context.getSettings
     if !model.getShapeIds.isEmpty || !settings.getMembers.isEmpty then
-      val unit = CollisionAvoidance(SmithyToIR(model, settings))
+      val loader = context.getPluginClassLoader.orElse(getClass.getClassLoader)
+      val unit = CollisionAvoidance(SmithyToIR(model, settings, loader))
       val files = Renderer(unit)
       val manifest = context.getFileManifest
       files.find((path, _) => manifest.hasFile(path)).foreach { (path, _) =>

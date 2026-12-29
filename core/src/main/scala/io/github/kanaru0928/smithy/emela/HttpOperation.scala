@@ -27,8 +27,8 @@ private[emela] object HttpOperation:
     }
 
   def resolve(model: Model, op: OperationShape, errors: Vector[ShapeId],
-      protocol: String, problems: Diagnostics, awsSdk: Boolean): Option[HttpOperation] =
-    if !awsSdk then
+      protocol: String, problems: Diagnostics, extension: ClientExtension): Option[HttpOperation] =
+    if !extension.handlesHttpTraits then
       for traitId <- Vector(HttpChecksumRequiredTrait.ID, RequestCompressionTrait.ID) if op.hasTrait(traitId) do
         problems.add(op.getId, s"unsupported $traitId, select an operation without this requirement")
       if op.hasTrait(EndpointTrait.ID) then
@@ -39,7 +39,7 @@ private[emela] object HttpOperation:
             problems.add(op.getId, s"streaming ${m.getId} is unsupported, use a buffered payload")
         }
       }
-    if !Set("aws.protocols#restJson1", "aws.protocols#restXml")(protocol) then return None
+    if !extension.usesHttpBindings(protocol) then return None
 
     val http = op.getTrait(classOf[HttpTrait]).toScala
     if http.isEmpty then problems.add(op.getId, s"add @http for $protocol")

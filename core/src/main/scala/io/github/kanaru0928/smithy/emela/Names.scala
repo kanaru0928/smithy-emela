@@ -64,7 +64,7 @@ private[emela] object CollisionAvoidance:
     unit.copy(types = renamed)
 
   def apply(input: CompilationUnit): CompilationUnit =
-    val unit = if input.awsSdk then avoidPrelude(input) else input
+    val unit = if input.extension.flexibleNames then avoidPrelude(input) else input
     val problems = Diagnostics()
     def check(entries: Vector[(String, String)], upper: Boolean): Unit =
       entries.groupMap(_._2)(_._1).foreach { (name, ids) =>
@@ -76,7 +76,7 @@ private[emela] object CollisionAvoidance:
     val declared = unit.declarations.map(t => t.id.toString -> t.name)
     check(declared, true)
     (declared :+ (unit.service.toString -> unit.effect)).foreach { (id, name) =>
-      if standard(name) && !(unit.awsSdk && Names.standardModules(name)) then
+      if standard(name) && !(unit.extension.flexibleNames && Names.standardModules(name)) then
         problems.add(id, s"$name is a standard type, rename it")
     }
     if !Names.validType(unit.effect) then problems.add(unit.service, "choose a valid effect name")
@@ -86,19 +86,19 @@ private[emela] object CollisionAvoidance:
     val types = unit.types.map { t =>
       val variants = variantKinds(t.kind)
       val members = t.fields.map(f => f.id.toString -> f.name)
-      if !unit.awsSdk || !variants then check(members, variants)
+      if !unit.extension.flexibleNames || !variants then check(members, variants)
       if !variants then t
       else
         var reserved = constructors ++ t.fields.map(_.name)
         val fields = t.fields.map { f =>
-          val escape = unit.awsSdk && reservedVariants(f.name)
+          val escape = unit.extension.flexibleNames && reservedVariants(f.name)
           if !escape && !constructors(f.name) then f
           else
             val name = fresh(if escape then f.name + "Value" else t.name + f.name, reserved)
             reserved += name
             f.copy(name = name)
         }
-        if unit.awsSdk then check(fields.map(f => f.id.toString -> f.name), true)
+        if unit.extension.flexibleNames then check(fields.map(f => f.id.toString -> f.name), true)
         t.copy(fields = fields, unknown = fresh("Unknown", reserved))
     }
     problems.validate()

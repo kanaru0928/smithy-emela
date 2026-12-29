@@ -12,15 +12,11 @@ private[emela] object WireCodec:
       case c => c.toString
     } + "\""
 
-  def resource(name: String): String =
-    scala.util.Using.resource(scala.io.Source.fromResource(s"emela/$name.emel"))(_.mkString.trim)
-
-private[emela] final class WireCodec(unit: CompilationUnit, ref: String => String):
+private[emela] final class WireCodec(unit: CompilationUnit, ref: String => String, xml: Boolean):
   import ShapeType.*
   import WireCodec.*
   val functions = mutable.LinkedHashMap.empty[String, String]
   val protocol = unit.protocol.get.split("#").last
-  val xml = Set("restXml", "awsQuery", "ec2Query")(protocol)
   val cbor = protocol == "rpcv2Cbor"
   val restJson = protocol == "restJson1"
   def key(f: Field): String = if restJson then f.wireName else f.id.getMember.get

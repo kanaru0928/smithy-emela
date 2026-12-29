@@ -1,5 +1,6 @@
-package io.github.kanaru0928.smithy.emela
+package io.github.kanaru0928.smithy.emela.aws
 
+import io.github.kanaru0928.smithy.emela.*
 import scala.collection.mutable
 import software.amazon.smithy.build.SmithyBuildException
 import software.amazon.smithy.model.shapes.{ShapeId, ShapeType}
@@ -12,26 +13,26 @@ private[emela] case class XmlInfo(
     ec2Name: Option[String]
 )
 
-private[emela] final class XmlSchema(unit: CompilationUnit):
+private[emela] final class XmlSchema(unit: CompilationUnit, aws: AwsClientExtension):
   import WireCodec.literal
   import ShapeType.*
   val definitions = mutable.LinkedHashMap.empty[String, String]
 
   def root(id: ShapeId): String =
-    val t = unit.byId(id)
-    val ns = t.xml.namespace.orElse(unit.namespace).getOrElse("")
-    s"XmlEmela.Name(${literal(ns)}, ${literal(t.xml.name.getOrElse(id.getName))})"
+    val info = aws.xml(id)
+    val ns = info.namespace.orElse(aws.namespace).getOrElse("")
+    s"XmlEmela.Name(${literal(ns)}, ${literal(info.name.getOrElse(id.getName))})"
 
   def shape(id: ShapeId, ec2: Boolean = false): String =
     if id == Primitive.unit then return "|| RecordFields([])"
     val t = unit.byId(id)
     def field(f: Field): String =
-      val info = f.xml
+      val info = aws.xml(f.id)
       val key = f.id.getMember.get
       val base = info.name.getOrElse(key)
       val local = if ec2 then info.ec2Name.getOrElse(base.capitalize)
         else if info.flat && unit.byId.get(f.target).exists(_.kind == LIST) then
-          unit.byId(f.target).fields.head.xml.name.getOrElse(base)
+          aws.xml(unit.byId(f.target).fields.head.id).name.getOrElse(base)
         else base
       val uri = info.namespace.map(v => s"Some(${literal(v)})").getOrElse("None")
       val attr = info.attribute.toString.capitalize
