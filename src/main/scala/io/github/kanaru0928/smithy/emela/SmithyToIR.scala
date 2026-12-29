@@ -93,7 +93,8 @@ private[emela] object SmithyToIR:
       Field(member.getId, if variant then Names.typeName(raw) else Names.value(raw),
         member.getTrait(classOf[JsonNameTrait]).toScala.map(_.getValue).getOrElse(raw),
         member.getTarget, value.isEmpty && nullable.isMemberNullable(member, NullableIndex.CheckMode.CLIENT),
-        member.getTrait(classOf[DefaultTrait]).toScala.map(_.toNode), value, member.getSourceLocation)
+        member.getTrait(classOf[DefaultTrait]).toScala.map(_.toNode), value, member.getSourceLocation,
+        member.getMemberTrait(model, classOf[TimestampFormatTrait]).toScala.map(_.getValue))
 
     val seen = mutable.Set(Primitive.unit)
     val queue = mutable.Queue.from(operations.flatMap(_.references))
@@ -114,4 +115,4 @@ private[emela] object SmithyToIR:
           shape.hasTrait(ErrorTrait.ID))
     problems.validate()
     val effect = if Names.validType(id.getName) then id.getName else Names.typeName(id.getName)
-    CompilationUnit(id, module.get, effect, operations, types.result().sortBy(_.id.toString), protocol)
+    CompilationUnit(id, module.get, effect, operations, types.result().sortBy(_.id.toString), protocol, service.getVersion)

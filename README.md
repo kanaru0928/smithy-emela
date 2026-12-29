@@ -2,7 +2,7 @@
 
 Smithy モデルから Emela のソースコードを生成するための Smithy Build プラグインです。
 指定したサービスの型、エラー、操作を表す `effect` を生成します。
-認証不要の `restJson1` では、文字列のパスラベルと JSON 応答を扱う [HTTP クライアント](docs/http.md) も生成できます。
+`restJson1`、`awsJson1_0`、`awsJson1_1` の [HTTP クライアント](docs/http.md) も生成できます。
 未対応のプロトコルやバインディングを検出すると、ファイルを書き込まずに診断を返します。
 
 生成した契約は [smithy-emela-runtime](https://github.com/kanaru0928/smithy-emela-runtime) の共通エラー `ClientError` を使います。

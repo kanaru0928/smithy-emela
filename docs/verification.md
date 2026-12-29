@@ -72,9 +72,15 @@ MUnit の `EmelaPluginSuite` でサービス検出のテストを残す。各入
 HTTP ライブラリの Node.js 実装が外部関数を使うため、テスト用 Pome ではこの依存に限って外部関数を許可する。
 
 ```sh
-sbt test
+sbt 'testOnly *EmelaPluginSuite'
 sh docs/examples/users/verify.sh
+sh src/test/emela/verify.sh
 ```
 
 契約だけの生成で 2 件、HTTP 生成で同じ 2 件と HTTP の 6 件が成功することを確認する。
 HTTP テストはパスの符号化、送信回数、不正な入力、通信失敗、正常応答、モデルエラー、未知のエラー、復号失敗を検証する。
+
+`testOnly` で生成テストを明示的に再実行すると、sbt が以前の成功をキャッシュしている場合も出力を更新できる。
+`src/test/emela/verify.sh` はプロトコルごとに独立したプロジェクトを作り、固定の送信期待値と応答を使う。
+`catalog` は JSON の型変換、URL、ヘッダー、バイナリ、204 応答、同じ 400 のエラー識別を検証する。
+`json_ten` と `json_eleven` は AWS JSON の対象名、Content-Type、本文、成功と失敗を検証する。
