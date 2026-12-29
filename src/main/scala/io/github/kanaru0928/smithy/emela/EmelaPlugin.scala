@@ -1,6 +1,6 @@
 package io.github.kanaru0928.smithy.emela
 
-import software.amazon.smithy.build.{PluginContext, SmithyBuildPlugin}
+import software.amazon.smithy.build.{PluginContext, SmithyBuildException, SmithyBuildPlugin}
 
 final class EmelaPlugin extends SmithyBuildPlugin:
   override def getName(): String = "emela"
@@ -11,4 +11,8 @@ final class EmelaPlugin extends SmithyBuildPlugin:
     if !model.getShapeIds.isEmpty || !settings.getMembers.isEmpty then
       val unit = CollisionAvoidance(SmithyToIR(model, settings))
       val files = Renderer(unit)
-      files.foreach((path, source) => context.getFileManifest.writeFile(path, source))
+      val manifest = context.getFileManifest
+      files.find((path, _) => manifest.hasFile(path)).foreach { (path, _) =>
+        throw SmithyBuildException(s"${unit.service}: $path already exists, specify another module")
+      }
+      files.foreach((path, source) => manifest.writeFile(path, source))

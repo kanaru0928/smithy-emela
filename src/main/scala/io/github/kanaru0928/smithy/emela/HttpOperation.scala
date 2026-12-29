@@ -3,9 +3,9 @@ package io.github.kanaru0928.smithy.emela
 import scala.jdk.CollectionConverters.*
 import scala.jdk.OptionConverters.*
 import software.amazon.smithy.model.Model
-import software.amazon.smithy.model.knowledge.{HttpBinding, HttpBindingIndex, ServiceIndex}
-import software.amazon.smithy.model.shapes.{OperationShape, ServiceShape, ShapeId}
-import software.amazon.smithy.model.traits.{EndpointTrait, HttpTrait, StreamingTrait}
+import software.amazon.smithy.model.knowledge.{HttpBinding, HttpBindingIndex}
+import software.amazon.smithy.model.shapes.{OperationShape, ShapeId}
+import software.amazon.smithy.model.traits.{EndpointTrait, HttpChecksumRequiredTrait, HttpTrait, RequestCompressionTrait, StreamingTrait}
 
 private[emela] case class Binding(member: ShapeId, location: HttpBinding.Location, name: String)
 
@@ -26,12 +26,10 @@ private[emela] object HttpOperation:
       Binding(b.getMember.getId, b.getLocation, b.getLocationName)
     }
 
-  def resolve(model: Model, service: ServiceShape, op: OperationShape, errors: Vector[ShapeId],
+  def resolve(model: Model, op: OperationShape, errors: Vector[ShapeId],
       protocol: String, problems: Diagnostics): Option[HttpOperation] =
-    val auth = ServiceIndex.of(model).getEffectiveAuthSchemes(service, op)
-    if !auth.isEmpty then
-      val ids = auth.keySet.asScala.map(_.toString).toVector.sorted.mkString(", ")
-      problems.add(op.getId, s"unsupported authentication $ids, configure a compatible runtime")
+    for traitId <- Vector(HttpChecksumRequiredTrait.ID, RequestCompressionTrait.ID) if op.hasTrait(traitId) do
+      problems.add(op.getId, s"unsupported $traitId, select an operation without this requirement")
     if op.hasTrait(EndpointTrait.ID) then
       problems.add(op.getId, "host rewriting is unsupported, remove @endpoint")
     (Vector(op.getInputShape, op.getOutputShape) ++ errors).foreach { id =>

@@ -37,6 +37,7 @@ private[emela] case class Operation(
     input: ShapeId,
     output: ShapeId,
     errors: Vector[ShapeId],
+    bearer: Boolean,
     http: Option[HttpOperation]
 ):
   def references: Vector[ShapeId] = Vector(input, output) ++ errors
@@ -53,6 +54,7 @@ private[emela] case class CompilationUnit(
     noWrapping: Boolean,
     queryCompatible: Boolean
 ):
+  def bearer = operations.exists(_.bearer)
   lazy val byId = types.map(t => t.id -> t).toMap
   def declarations = types.filter(_.declared)
   def typeModule = Names.pascal(module) + "Types"

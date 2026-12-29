@@ -366,3 +366,59 @@ class EmelaPluginSuite extends munit.FunSuite:
       assert(files(s"$module.emel").contains("fn request_send("))
       save(files, module)
   }
+
+  test("a conflicting file in the manifest is not replaced or partially written") {
+    val manifest = new MockManifest()
+    manifest.writeFile("weather_types.emel", "preserve")
+    val model = assemble(service + "structure Forecast {}")
+    val failure = intercept[SmithyBuildException](execute(model, settings, manifest))
+    assert(failure.getMessage.contains("weather_types.emel"))
+    assertEquals(manifest.getFileString("weather_types.emel").get(), "preserve")
+    assertEquals(manifest.getFiles.size, 1)
+  }
+
+  test("unsupported authentication and streams are diagnosed before rendering") {
+    val model = assemble("""namespace example
+      |@httpBasicAuth
+      |service Weather { version: "1", operations: [Read] }
+      |@readonly @http(method: "GET", uri: "/")
+      |operation Read { output: StreamOutput }
+      |structure StreamOutput { @required @httpPayload body: StreamingData }
+      |@streaming blob StreamingData
+      |""".stripMargin)
+    rejected(model, """{"service":"example#Weather","protocol":"aws.protocols#restJson1"}""",
+      "example#Read", "httpBasicAuth", "streaming", "example#StreamOutput$body")
+  }
+
+  test("same service and type names stay distinct across generated modules") {
+    val model = assemble(Seq("shop", "admin").map(ns => s"""namespace $ns
+      |service Account { version: "1", operations: [Read] }
+      |operation Read { output: Status }
+      |structure Status { @required $ns: String }
+      |""".stripMargin)*)
+    val shop = generate(model, """{"service":"shop#Account"}""")
+    val admin = generate(model, """{"service":"admin#Account","module":"admin_account"}""")
+    assertEquals(shop.keySet.intersect(admin.keySet), Set.empty[String])
+    assert(shop("account_types.emel").contains("Status(shop: String)"))
+    assert(admin("admin_account_types.emel").contains("Status(admin: String)"))
+    save(shop ++ admin, "combined")
+  }
+
+  test("bearer credentials are resolved at configuration time and scoped to operations") {
+    val model = assemble("""namespace example
+      |@httpBearerAuth
+      |service Catalog { version: "1", operations: [Write, Ping] }
+      |@http(method: "POST", uri: "/write")
+      |operation Write { input: WriteInput }
+      |structure WriteInput { @httpPrefixHeaders("Auth") extra: Headers }
+      |map Headers { key: String, value: String }
+      |@auth([]) @http(method: "POST", uri: "/ping")
+      |operation Ping {}
+      |""".stripMargin)
+    val files = generate(model, """{"service":"example#Catalog","protocol":"aws.protocols#restJson1"}""")
+    val source = files("catalog.emel")
+    assertEquals(source.linesIterator.count(_.contains("Auth.resolve(provider)")), 1)
+    assertEquals(source.linesIterator.count(_.contains("Bearer #")), 1)
+    assert(!generate(model, """{"service":"example#Catalog"}""")("catalog.emel").contains("Auth.Provider"))
+    save(files, "bearer")
+  }

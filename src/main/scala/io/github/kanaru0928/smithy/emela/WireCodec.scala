@@ -29,7 +29,6 @@ private[emela] final class WireCodec(unit: CompilationUnit, ref: String => Strin
   private def checked(t: DataType, v: String) = t.kind match
     case BYTE => s"checked_integer($v, -128, 127)"
     case SHORT => s"checked_integer($v, -32768, 32767)"
-    case INTEGER | INT_ENUM => v
     case _ => v
 
   private def format(f: Field, context: String) =
@@ -95,7 +94,7 @@ private[emela] final class WireCodec(unit: CompilationUnit, ref: String => Strin
         else s"Option.or_fail(Bytes.from_base64($text), InvalidWire)"
       case TIMESTAMP =>
         val fmt = format(f, context)
-        val raw = if fmt == "EpochSeconds" then s"epoch_text($value)" else text
+        val raw = if fmt == "EpochSeconds" && context != "http-date" && !xml then s"epoch_text($value)" else text
         s"Scalar.parse_timestamp($raw, Scalar.$fmt)"
       case LIST | MAP =>
         val e = element(t)

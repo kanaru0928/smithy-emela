@@ -13,7 +13,7 @@ private[emela] object HttpClient:
         Vector("XmlEmela", "SmithyEmelaRuntime.Protocol.RestXml", "SmithyEmelaRuntime.Protocol.Query")
       case "restJson1" => Vector("SmithyEmelaRuntime.Protocol.RestJson1")
       case _ => Vector("SmithyEmelaRuntime.Protocol.RestJson1", "SmithyEmelaRuntime.Protocol.AwsJson")
-    (extra ++ Vector("Client", "SmithyEmelaRuntime.Http",
+    (extra ++ Option.when(unit.bearer)("SmithyEmelaRuntime.Auth") ++ Vector("Client", "SmithyEmelaRuntime.Http",
       "SmithyEmelaRuntime.Scalar", "Std.Bytes", "Std.Dynamic", "Std.Dynamic.Number",
       "Std.Http.Request", "Std.Map", "Std.Json")).map("import " + _)
 
@@ -36,6 +36,10 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
     val v = s"input.${f.name}"
     if f.optional then s"Option.map($v, |item| ${encode(f, "item", context)})"
     else s"Some(${encode(f, v, context)})"
+
+  private def dateList(t: DataType): Boolean =
+    t.kind == ShapeType.LIST && unit.byId(t.fields.head.target).kind == ShapeType.TIMESTAMP &&
+      t.fields.head.timestamp.forall(_ == "http-date")
 
   private def restRequest(op: Operation, h: HttpOperation): String =
     def at(loc: software.amazon.smithy.model.knowledge.HttpBinding.Location) =
@@ -60,7 +64,9 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
       s"""Option.or(Option.map(${input(field(b), "date-time")}, |v| Map.map_values(wire_fields(v), |x| wire_values(x))), Map.empty())"""
     }.getOrElse("Map.empty()")
     val headers = at(HEADER).map { b =>
-      s"""Option.map(${input(field(b), "http-date")}, |v| (${literal(b.name)}, wire_header(v)))"""
+      val f = field(b)
+      val value = if dateList(unit.byId(f.target)) then """String.join(wire_values(v), ", ")""" else "wire_header(v)"
+      s"""Option.map(${input(f, "http-date")}, |v| (${literal(b.name)}, $value))"""
     }
     val direct = if headers.isEmpty then "[]" else headers.mkString("List.filter_map([", ", ", "], |p| p)")
     val all = at(PREFIX_HEADERS).headOption.map { b =>
@@ -83,6 +89,8 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
       case None if docs.nonEmpty =>
         s"""(RestJson1.encode_document(${entries(docs, "input")}), Some("application/json"))"""
       case None => "(Bytes.empty(), None)"
+    if (docs.nonEmpty || at(PAYLOAD).nonEmpty) && Set("GET", "HEAD")(h.method) then
+      throw SmithyBuildException(s"${op.id}: ${h.method} cannot carry an HTTP request body")
     val method = h.method.toLowerCase(java.util.Locale.ROOT).capitalize
     (labels ++ Vector(s"url = wire_url(endpoint, $path, $fixed, $query, $extra)",
       s"(body, media) = $body",
@@ -116,7 +124,7 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
   private def header(f: Field, name: String): String =
     val t = unit.byId(f.target)
     val mode = if t.kind != ShapeType.LIST then "single"
-      else if unit.byId(t.fields.head.target).kind == ShapeType.TIMESTAMP then "dates" else "list"
+      else if dateList(t) then "dates" else "list"
     val raw = s"""header_value(response.headers, ${literal(name)}, "$mode")"""
     def convert(kind: ShapeType, v: String): String = kind match
       case ShapeType.STRING | ShapeType.ENUM | ShapeType.BLOB | ShapeType.TIMESTAMP => v
@@ -211,8 +219,16 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
       """header = List.head(Client.header_values(response, "x-amzn-errortype"))
         |      document = Some(RestJson1.parse_document(response.body)) escape { _ -> None }
         |      code = RestJson1.error_code(header, document)""".stripMargin
+    val prepare = s"""request_${op.name}(self.config.endpoint$inputArg) escape { _ -> ${failure("Input")} }"""
+    val authorized = if !op.bearer then prepare else
+      s"""{
+         |      raw = $prepare
+         |      if List.any(raw.headers, |(k, _)| String.to_ascii_lowercase(k) == "authorization") { ${failure("Auth")} }
+         |      headers = [("Authorization", "Bearer #{self.config.token}"), ..raw.headers]
+         |      Client.Request(headers:, ..raw)
+         |    }""".stripMargin
     s"""  suspend fn ${op.name}($params) {
-       |    request = request_${op.name}(self.config.endpoint$inputArg) escape { _ -> ${failure("Input")} }
+       |    request = $authorized
        |    client <- Client.Http
        |    response = client.send(request) escape { _ -> ${failure("Transport")} }
        |    ${check}if $ok {
@@ -227,8 +243,18 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
     val requests = unit.operations.map(request)
     val methods = unit.operations.map(method)
     val config = unit.config
+    val configuration = if !unit.bearer then s"pub type $config(endpoint: String)" else
+      s"""pub opaque type $config(endpoint: String, token: String)
+         |
+         |pub fn make_config(endpoint: String, provider: Auth.Provider[String]) -> $config
+         |  fails Auth.ConfigError uses { ProcessHost, Async } {
+         |  token = Auth.resolve(provider)
+         |  if String.trim(token) == "" { fail Auth.ConfigError }
+         |  Http.validate_header("Authorization", token) escape { _ -> fail Auth.ConfigError }
+         |  $config(endpoint:, token:)
+         |}""".stripMargin
     val handler =
-      s"""pub type $config(endpoint: String)
+      s"""$configuration
          |
          |pub handler ${unit.client}(config: $config): ${unit.effect} {
          |  init(config: $config) { Self(config: config) }

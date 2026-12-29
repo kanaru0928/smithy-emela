@@ -17,12 +17,14 @@ structure UpdateInput {
     @httpQuery("tag") tags: Tags
     @httpQueryParams extra: Pairs
     @httpHeader("x-labels") labels: Tags
+    @httpHeader("x-dates") dates: Dates
     @httpPrefixHeaders("x-meta-") metadata: Pairs
     @required item: Item
 }
 structure UpdateOutput {
     @httpResponseCode status: Integer
     @httpHeader("x-labels") labels: Tags
+    @httpHeader("x-dates") dates: Dates
     @httpPrefixHeaders("x-meta-") metadata: Pairs
     @required item: Item
 }
@@ -31,6 +33,7 @@ structure Missing { @required message: String }
 @error("client") @httpError(400)
 structure Invalid { @required message: String }
 
+list Dates { member: Timestamp }
 list Tags { member: String }
 map Pairs { key: String, value: String }
 @sparse list Entries { member: String }
