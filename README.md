@@ -22,6 +22,15 @@ XML と Query には `xml-emela` v0.2.1、RPC v2 CBOR には `cbor-emela` v0.1.0
 生成したクライアントには `aws-emela-runtime` のエンドポイント解決や署名の拡張が必要です。
 EventStream の 33 操作は呼び出すと送信前に失敗し、ストリーミングの blob は全体をメモリに保持します。
 
+### GitHub Actions での利用
+
+次のステップを追加すると、後続のステップで生成器のディレクトリを `SMITHY_EMELA`、バージョンを `SMITHY_EMELA_VERSION`（例 `v0.1.0`）から取得できます。
+JDK と sbt は別途用意してください。
+
+```yaml
+- uses: kanaru0928/smithy-emela@v0.1.0
+```
+
 ## 開発
 
 JDK と sbt を用意し、リポジトリのルートで実行します。動作確認環境は JDK 25、sbt 2.1.4 です。

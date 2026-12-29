@@ -1,0 +1,9 @@
+name: Set up smithy-emela
+description: Expose the smithy-emela source directory and version for SDK generation.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        echo "SMITHY_EMELA=$GITHUB_ACTION_PATH" >> "$GITHUB_ENV"
+        echo "SMITHY_EMELA_VERSION=v$(cat "$GITHUB_ACTION_PATH/VERSION")" >> "$GITHUB_ENV"
