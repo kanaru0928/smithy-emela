@@ -33,7 +33,23 @@ HTTP クライアントは [7 プロトコル](generation.md#生成対象と設�
 
 ### 認証
 
-認証情報の取得方法はサービス固有の ClientConfig に Provider として渡す。固定値、環境変数、利用者定義の Provider を提供し、AWS 向けには共有プロファイル、ECS、EC2 の IAM ロールを含む自動探索も提供する。取得した認証情報のリクエストへの適用や署名は SDK が担当する。認証不要のサービスでは Provider の指定を求めない。
+HTTP Bearer 認証付きのサービスでは、生成モジュールの `make_config` に接続先と `Auth.Provider[String]` を渡す。
+設定生成時にトークンを一度取得し、空文字や改行は `Auth.ConfigError` とする。
+例えば `Catalog` の場合は次のように設定する。
+
+```emel
+import Catalog
+import SmithyEmelaRuntime.Auth
+
+pub fn configure(endpoint: String) {
+  Catalog.make_config(endpoint, Auth.environment("CATALOG_TOKEN"))
+}
+```
+
+操作実行時は設定を再利用し、`@auth([])` を指定した操作には認証ヘッダーを付けない。
+全操作が認証不要なら従来どおり接続先だけで設定を構築できる。
+AWS の認証情報取得と署名は [別パッケージの仕様](aws-emela-runtime.md) にまとめた。
+実装が提供されるまで、SigV4 を要求する操作は生成時に診断する。
 
 ## 生成するモジュール
 

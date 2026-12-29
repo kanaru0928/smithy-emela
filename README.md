@@ -8,6 +8,8 @@ REST JSON、REST XML、AWS JSON 1.0・1.1、AWS Query、EC2 Query、RPC v2 CBOR 
 生成した契約は [smithy-emela-runtime](https://github.com/kanaru0928/smithy-emela-runtime) の共通エラー `ClientError` を使います。
 HTTP クライアントには [http-client-emela](https://github.com/kanaru0928/http-client-emela) も必要です。
 XML と Query には `xml-emela` v0.2.1、RPC v2 CBOR には `cbor-emela` v0.1.0 を直接依存に追加します。
+[HTTP Bearer 認証](docs/design.md#認証) を使えます。
+AWS SigV4 は [AWS ランタイムの仕様書](docs/aws-emela-runtime.md) にまとめた別パッケージの実装が必要です。
 公開版のランタイムを使った[検証手順](docs/verification.md#生成結果の確認)を用意しています。
 
 ## 開発
