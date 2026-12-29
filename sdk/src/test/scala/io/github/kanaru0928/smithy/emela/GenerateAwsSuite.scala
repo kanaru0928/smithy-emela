@@ -36,6 +36,8 @@ class GenerateAwsSuite extends munit.FunSuite:
       for name <- Seq("alpha", "beta") do
         val pome = Files.readString(output.resolve(s"$name/Pome.toml"))
         assert(pome.contains(s"""module = "Aws${name.capitalize}""""))
+        assert(pome.contains("\"github.com/kanaru0928/aws-emela-runtime\" = \"v0.2.0\""))
+        assert(!pome.contains("[replace]"))
       interceptMessage[IllegalArgumentException]("requirement failed: duplicate SDK module name") {
         GenerateAws.generate(inputs ++ inputs, traits, output)
       }
