@@ -31,12 +31,22 @@ sbt package
 ```
 
 テストはプラグインの検出、モデルの変換、生成ファイルのパスと内容、失敗時の診断を検証します。
-パッケージにはプラグイン本体とサービス登録ファイルが含まれます。
+`sbt package` で作成した JAR のうち、配布するのは次の 2 つです。
+ルートプロジェクトの `smithy-emela-root` は結合テスト用で、配布対象から除外しています。
 依存ライブラリは同梱されません。
+
+| sbt プロジェクト | JAR | 機能 |
+| --- | --- | --- |
+| `core` | `smithy-emela` | 型、エラー、`effect`、REST JSON、RPC v2 CBOR、HTTP Bearer 認証 |
+| `aws` | `smithy-aws-emela` | AWS SDK 生成、SigV4、REST XML、AWS JSON、AWS Query、EC2 Query |
+
+汎用プラグインだけをビルドする場合は `sbt core/package` を実行します。
 
 ## Smithy Build での設定
 
-プラグインの JAR と実行時依存ライブラリを Smithy Build のクラスパスに追加し、`smithy-build.json` で有効にします。
+`smithy-emela` の JAR と実行時依存ライブラリを Smithy Build のクラスパスに追加し、`smithy-build.json` で有効にします。
+AWS 拡張の機能を使う場合は同じバージョンの `smithy-aws-emela` の JAR も追加します。
+拡張は自動検出され、プラグイン名は `emela` のままです。
 
 ```json
 {

@@ -1,7 +1,9 @@
 # AWS の全サービスを一括生成する
 
 [固定版の AWS モデル](https://github.com/aws/aws-sdk-go-v2/tree/f2a16bcdd62fa0e69a1c2a386c68e54150b63c9d/codegen/sdk-codegen/aws-models) 459 件と [Smithy 1.75.1](https://github.com/smithy-lang/smithy/tree/1.75.1) の trait 定義を使う。
-一括生成用の `GenerateAws` はテスト用のクラスパスで実行し、プラグインの JAR には含めない。
+ルートの `Test / runMain` は `core` と `aws` をクラスパスに含める。
+一括生成用の `GenerateAws` はルートのテスト用クラスで、配布する JAR には含めない。
+Smithy Build から生成する場合は [2 つの JAR](../README.md#開発) をクラスパスに追加し、`emela` プラグインを設定する。
 
 ## 生成内容と制約
 

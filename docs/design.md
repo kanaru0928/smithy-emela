@@ -22,12 +22,18 @@ HTTP クライアントは [7 プロトコル](generation.md#生成対象と設�
 
 | リポジトリ | 配布物 | 責務 |
 | --- | --- | --- |
-| `smithy-emela` | Smithy Build プラグイン（JAR） | Scala のジェネレーター、生成仕様、検証用モデルとテスト |
+| `smithy-emela` | 汎用プラグインと AWS 拡張（各 1 JAR） | Scala のジェネレーター、生成仕様、検証用モデルとテスト |
 | `smithy-emela-runtime` | コア（Pome） | プロトコルの共通処理、認証情報を取得する Provider の契約。HTTP の送受信は汎用ライブラリに委譲する |
 | `aws-emela-runtime` | AWS ランタイム（Pome） | AWS の認証情報の自動探索、エンドポイント解決、リクエスト署名。コアに依存する |
 | `http-client-emela` | 独立した Pome | HTTP のリクエストと応答、バイト列の送受信、実行環境ごとの通信実装。Smithy と AWS には依存しない |
 
-サービス固有の型、操作、設定、ランタイムを呼び出すコードはプラグインが生成し、利用側のプロジェクトでコンパイルする。生成した SDK の実行時に Scala やプラグインの JAR は不要。
+`core` は Smithy Build プラグイン `emela` の登録、モデルの走査、IR、命名、HTTP クライアントの共通処理を持つ。
+REST JSON と RPC v2 CBOR は `core` 単独で生成できる。
+`aws` は `core` が定義する `ClientExtensionProvider` を実装し、SigV4、サービス別の接続先パラメーター、AWS JSON、REST XML、AWS Query、EC2 Query の生成処理を追加する。
+生成時に `ServiceLoader` で拡張を検出するため、`core` から `aws` へのビルド依存はない。
+
+サービス固有の型、操作、設定、ランタイムを呼び出すコードはプラグインが生成し、利用側のプロジェクトでコンパイルする。
+生成した SDK の実行時に Scala やプラグインの JAR は不要。
 
 コアから AWS ランタイムへの依存は持たせない。自作 API が restJson1 を使うだけで AWS の認証情報探索や署名を要求しない。生成コードが直接 import する Pome は、利用者のプロジェクトで直接依存に指定する。[Pome の依存規則](https://github.com/emela-lang/emela/blob/aa404b0/spec/language/04-modules.md) に従う。
 
