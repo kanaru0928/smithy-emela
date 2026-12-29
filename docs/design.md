@@ -31,7 +31,34 @@ HTTP クライアントは [7 プロトコル](generation.md#生成対象と設�
 
 コアから AWS ランタイムへの依存は持たせない。自作 API が restJson1 を使うだけで AWS の認証情報探索や署名を要求しない。生成コードが直接 import する Pome は、利用者のプロジェクトで直接依存に指定する。[Pome の依存規則](https://github.com/emela-lang/emela/blob/aa404b0/spec/language/04-modules.md) に従う。
 
+### 共通エラー
+
+契約だけを生成する場合も、各 SDK は [コアの共通型](https://github.com/kanaru0928/smithy-emela-runtime/blob/v0.1.0/src/lib.emel) を import する。
+コアは特定のサービスや AWS、汎用 HTTP ライブラリの型に依存しない。
+生成コードはコアの値ごとの変換関数を使い、リクエストの組み立てと応答の分解を行う。
+
+```emel
+pub enum ClientErrorKind {
+  Input
+  Auth
+  Transport
+  Decode(status: Int)
+  UnknownServiceError(status: Int, code: Option[String])
+}
+
+pub error ClientError(operation: String, kind: ClientErrorKind)
+```
+
+`operation` は Smithy の元の操作名（例は `GetUser`）とする。
+呼び出し側は `escape` でモデルエラーと `ClientError` を区別し、後者は `kind` をパターンマッチして処理する。
+[分類と保持する情報](http.md#応答と失敗)は各 SDK で共通とする。
+
 ### 認証
+
+認証情報の取得にはコアの `Auth.Provider[T]` を使う。
+AWS の認証情報型は `aws-emela-runtime` が定義する。
+操作名が決まる前の `make_config` で取得に失敗すると `Auth.ConfigError` が返る。
+操作中の認証情報の適用や署名に失敗すると、その操作名を持つ `ClientError` の `Auth` が返る。
 
 HTTP Bearer 認証付きのサービスでは、生成モジュールの `make_config` に接続先と `Auth.Provider[String]` を渡す。
 設定生成時にトークンを一度取得し、空文字や改行は `Auth.ConfigError` とする。

@@ -18,10 +18,12 @@ emela test docs/examples/users
 | [http.smithy](examples/users/http.smithy) | HTTP 生成用に同じモデルを拡張した別入力。上のファイルと同時に読み込まない |
 | [src/user_service_types.emel](examples/users/src/user_service_types.emel) | 入出力型、User、エラー型の宣言例 |
 | [src/user_service.emel](examples/users/src/user_service.emel) | 生成する effect の見本 |
-| [src/main.emel](examples/users/src/main.emel) | アプリケーションと利用者が用意した 2 つのモック。生成対象外 |
+| [src/main.emel](examples/users/src/main.emel) | アプリケーションと利用者が用意した 3 つのモック。生成対象外 |
 | [Pome.toml](examples/users/Pome.toml) | 例を動かすプロジェクト設定。生成対象外 |
 
-`success` は `"Kanaru"` を返すこと、`missing` は `UserNotFound` の発生とメッセージを検証する。2 件成功しても、Smithy プラグインの出力や実通信まで確認したことにはならない。
+`success` は `"Kanaru"` を返すこと、`missing` は `UserNotFound` の発生とメッセージを検証する。
+`offline` は操作名 `GetUser` と `Transport` を検証する。
+3 件成功しても、Smithy プラグインの出力や実通信まで確認したことにはならない。
 
 ## プラグインの受け入れテスト
 
@@ -63,10 +65,36 @@ MUnit の `EmelaPluginSuite` でサービス検出のテストを残す。各入
 | プロトコルの競合、複数宣言で選択なし、未対応の認証方式、ストリーム | 原因を明示し、契約のみの生成に切り替えない |
 | 同名サービスを個別生成、片方に `module: "admin_users"` | ファイル名、型 import が一致し、両 SDK の User を修飾名で参照できる |
 | `type` と `typeValue` が同じ構造体にある | エスケープ後の衝突を両方の member ID とともに報告 |
-| 同じ 400 の異なるモデルエラー | ヘッダー、本文の `__type`、`code` を別々に試し、該当するエラーに変換。識別子なしは ClientError |
+| 同じ 400 の異なるモデルエラー | ヘッダー、本文の `__type`、`code` を別々に試し、該当するエラーに変換。識別子なしは `UnknownServiceError(400, None)` |
 | 省略値、既定値、sparse の null、元の列挙値、jsonName | リクエストと応答を別々の固定データで比較。生成器自身の往復だけを正解にしない |
 | JSON timestamp、blob、浮動小数点数 | 1.25 秒を 1250 ms、`"AQI="` を 2 バイト、`"Infinity"` を正の無限大として変換 |
 | パス、クエリ、ヘッダー、本文、204 | 同一メンバーの二重送信なし。貪欲ラベルはスラッシュを保持、204 の空本文は Unit として処理 |
+
+### restJson1 のエラー処理
+
+生成した handler にテスト用の応答を渡し、`escape` でエラー型を検査する。
+`ClientError` の場合は元の操作名と下表の `kind` の全フィールドを照合する。
+送信前の失敗では送信 0 回、通信失敗と応答取得時は 1 回とする。
+
+| 入力・応答 | 期待結果 |
+| --- | --- |
+| 200、正常な user | `GetUserOutput` |
+| 200、user 欠落または JSON 不正 | `Decode(200)` |
+| 204、Unit 出力で空本文 | JSON 解析なしで `()` |
+| 404、ヘッダーで UserNotFound を識別、正常な message | `UserNotFound` とその message |
+| 404、同じヘッダーで JSON 不正または message 欠落 | `Decode(404)` |
+| 404、識別子なし、message あり | `UnknownServiceError(404, None)` |
+| 400、未知の `example.users#Other:details` | `UnknownServiceError(400, Some("Other"))` |
+| 503、識別ヘッダーなし、HTML 本文 | `UnknownServiceError(503, None)` |
+| 応答を取得できない通信失敗 | `Transport` |
+| 不正な接続先、空ラベル、入力の符号化失敗 | `Input` |
+| 認証情報の適用失敗、署名失敗 | `Auth` |
+
+設定時の `Auth.Provider[T]` の取得失敗は操作の呼び出し前に `Auth.ConfigError` として検証する。
+Unit 出力と認証が必要な操作は別モデルで検証する。
+識別子が競合する場合はヘッダー、`__type`、`code` の順で空文字列と文字列以外を飛ばし、先に選んだ未知の値を後続の既知の値で置き換えない。
+照合候補が曖昧な場合は照合処理を単体で検証し、`UnknownServiceError(status, Some(code))` を確認する。
+URL、認証情報、入力、本文、下位例外にテスト用の値を入れ、共通エラーに混入しないことも確認する。
 
 ## 生成結果の確認
 
@@ -80,7 +108,7 @@ sh docs/examples/users/verify.sh
 sh src/test/emela/verify.sh
 ```
 
-契約だけの生成で 2 件、HTTP 生成で同じ 2 件と HTTP の 6 件が成功することを確認する。
+契約だけの生成で 3 件、HTTP 生成で同じ 3 件と HTTP の 7 件が成功することを確認する。
 HTTP テストはパスの符号化、送信回数、不正な入力、通信失敗、正常応答、モデルエラー、未知のエラー、復号失敗を検証する。
 
 `testOnly` で生成テストを明示的に再実行すると、sbt が以前の成功をキャッシュしている場合も出力を更新できる。
