@@ -6,8 +6,8 @@ import scala.jdk.OptionConverters.*
 import scala.util.Try
 import software.amazon.smithy.build.SmithyBuildException
 import software.amazon.smithy.model.Model
-import software.amazon.smithy.model.knowledge.{NullableIndex, ServiceIndex, TopDownIndex}
-import software.amazon.smithy.model.node.ObjectNode
+import software.amazon.smithy.model.knowledge.{EventStreamIndex, NullableIndex, ServiceIndex, TopDownIndex}
+import software.amazon.smithy.model.node.{Node, ObjectNode}
 import software.amazon.smithy.model.shapes.*
 import software.amazon.smithy.model.traits.*
 
@@ -39,9 +39,14 @@ private[emela] object SmithyToIR:
 
   def apply(model: Model, settings: ObjectNode): CompilationUnit =
     val problems = Diagnostics()
-    val options = settings.getStringMap.asScala.filterNot(_._1 == "operations").flatMap { (key, node) =>
+    val awsSdk = settings.getMember("awsSdk").toScala.exists { node =>
+      if !node.isBooleanNode then problems.add("awsSdk", "provide a boolean")
+      node.asBooleanNode.toScala.exists(_.getValue)
+    }
+    val stringOptions = settings.getStringMap.asScala.toMap -- Set("operations", "awsSdk")
+    val options = stringOptions.flatMap { (key, node) =>
       if !Set("service", "module", "protocol")(key) then
-        problems.add(key, "unknown setting, use service, module, operations or protocol")
+        problems.add(key, "unknown setting, use service, module, operations, protocol or awsSdk")
       val value = node.asStringNode.toScala.map(_.getValue).filterNot(_.isBlank)
       if value.isEmpty then problems.add(key, "provide a non-empty string")
       value.map(key -> _)
@@ -61,8 +66,12 @@ private[emela] object SmithyToIR:
     val service = selected.get
     val id = service.getId
     val declared = ServiceIndex.of(model).getProtocols(service).keySet.asScala.toVector.map(_.toString).sorted
-    val protocol = options.get("protocol").orElse(declared.headOption)
-    if declared.size > 1 && !options.contains("protocol") then
+    val protocol = options.get("protocol").orElse {
+      if awsSdk then declared.find(protocols) else declared.headOption
+    }
+    if awsSdk && protocol.isEmpty then
+      problems.add(id, s"no supported protocol among ${declared.mkString(", ")}, specify a service protocol")
+    if !awsSdk && declared.size > 1 && !options.contains("protocol") then
       problems.add(id, s"select one protocol from ${declared.mkString(", ")}")
     protocol.foreach { p =>
       if !protocols(p) || (declared.nonEmpty && !declared.contains(p)) then
@@ -88,29 +97,51 @@ private[emela] object SmithyToIR:
         problems.validate()
         available.filter(op => requested(op.getId.toString))
     if ops.isEmpty then problems.add(id, "add an operation, Emela effects cannot be empty")
+    lazy val signingName = service.findTrait(sigV4Id).toScala.flatMap(
+      _.toNode.expectObjectNode().getStringMember("name").toScala.map(_.getValue).filterNot(_.isBlank))
+    val eventStreams = Option.when(awsSdk)(EventStreamIndex.of(model))
+    def contextParams(op: OperationShape, traitId: String, key: String): Vector[(String, String)] =
+      if !awsSdk then Vector.empty
+      else op.findTrait(traitId).toScala.toVector.flatMap { t =>
+        t.toNode.expectObjectNode().getStringMap.asScala.toVector.sortBy(_._1).map { (name, entry) =>
+          val value = entry.expectObjectNode().expectMember(key)
+          name -> value.asStringNode.toScala.map(_.getValue).getOrElse(Node.printJson(value))
+        }
+      }
+
     val operations = ops.map { op =>
       val errors = op.getErrors(service).asScala.toVector.distinct.sortBy(_.toString)
       val auth = ServiceIndex.of(model).getEffectiveAuthSchemes(service, op).keySet.asScala.toSet
-      val bearer = auth == Set(HttpBearerAuthTrait.ID)
-      val sigV4 = protocol.isDefined && (auth == Set(sigV4Id) ||
+      val sigV4 = protocol.isDefined && auth(sigV4Id) && (awsSdk || auth.size == 1 ||
         (id.getNamespace == "com.amazonaws.sts" && auth == Set(sigV4Id, sigV4aId)))
+      val bearer = !sigV4 && auth(HttpBearerAuthTrait.ID) && (awsSdk || auth.size == 1)
+      val unsigned = op.hasTrait("aws.auth#unsignedPayload")
       if sigV4 then
-        val signingName = service.findTrait(sigV4Id).toScala.flatMap(
-          _.toNode.expectObjectNode().getStringMember("name").toScala.map(_.getValue))
-        val supported = signedOperations.get(id.toString).exists { (operation, name) =>
-          op.getId == ShapeId.fromParts(id.getNamespace, operation) && signingName.contains(name)
-        }
-        if !supported || op.hasTrait("aws.auth#unsignedPayload") then
-          problems.add(op.getId, "unsupported SigV4 endpoint or signing requirements")
+        if awsSdk then
+          if signingName.isEmpty then problems.add(op.getId, "provide a SigV4 signing name")
+        else
+          val supported = signedOperations.get(id.toString).exists { (operation, name) =>
+            op.getId == ShapeId.fromParts(id.getNamespace, operation) && signingName.contains(name)
+          }
+          if !supported || unsigned then
+            problems.add(op.getId, "unsupported SigV4 endpoint or signing requirements")
       else if protocol.isDefined && auth.nonEmpty && !bearer then
         val ids = auth.toVector.map(_.toString).sorted.mkString(", ")
         problems.add(op.getId, s"unsupported authentication $ids, configure a compatible runtime")
       Operation(op.getId, Names.value(service.getContextualName(op)), op.getInputShape,
         op.getOutputShape, errors, bearer, sigV4,
-        protocol.flatMap(HttpOperation.resolve(model, op, errors, _, problems)))
+        protocol.flatMap(HttpOperation.resolve(model, op, errors, _, problems, awsSdk)),
+        op.getTrait(classOf[EndpointTrait]).toScala.map(_.getHostPrefix.toString),
+        unsignedPayload = awsSdk && unsigned,
+        checksumRequired = awsSdk && (op.hasTrait(HttpChecksumRequiredTrait.ID) ||
+          op.findTrait("aws.protocols#httpChecksum").toScala.exists(
+            _.toNode.expectObjectNode().getBooleanMemberOrDefault("requestChecksumRequired"))),
+        eventStream = eventStreams.exists(index => index.getInputInfo(op).isPresent || index.getOutputInfo(op).isPresent),
+        staticContextParams = contextParams(op, "smithy.rules#staticContextParams", "value"),
+        operationContextParams = contextParams(op, "smithy.rules#operationContextParams", "path"))
     }
 
-    if operations.exists(_.sigV4) then
+    if !awsSdk && operations.exists(_.sigV4) then
       operations.filterNot(_.sigV4).foreach(op =>
         problems.add(op.id, "select SigV4 operations separately from other authentication schemes"))
 
@@ -132,7 +163,9 @@ private[emela] object SmithyToIR:
         member.getTrait(classOf[JsonNameTrait]).toScala.map(_.getValue).getOrElse(raw),
         member.getTarget, value.isEmpty && nullable.isMemberNullable(member, NullableIndex.CheckMode.CLIENT),
         member.getTrait(classOf[DefaultTrait]).toScala.map(_.toNode), value, member.getSourceLocation,
-        member.getMemberTrait(model, classOf[TimestampFormatTrait]).toScala.map(_.getValue), xml(member))
+        member.getMemberTrait(model, classOf[TimestampFormatTrait]).toScala.map(_.getValue), xml(member),
+        member.findTrait("smithy.rules#contextParam").toScala.filter(_ => awsSdk).map(
+          _.toNode.expectObjectNode().expectStringMember("name").getValue))
 
     val seen = mutable.Set(Primitive.unit)
     val queue = mutable.Queue.from(operations.flatMap(_.references))
@@ -159,4 +192,6 @@ private[emela] object SmithyToIR:
       service.getVersion, xml(service).namespace,
       service.findTrait("aws.protocols#restXml").toScala.exists(
         _.toNode.expectObjectNode().getBooleanMemberOrDefault("noErrorWrapping")),
-      service.hasTrait("aws.protocols#awsQueryCompatible"))
+      service.hasTrait("aws.protocols#awsQueryCompatible"), if awsSdk then signingName else None,
+      service.findTrait("smithy.rules#endpointRuleSet").toScala.filter(_ => awsSdk).map(t => Node.printJson(t.toNode)),
+      awsSdk)

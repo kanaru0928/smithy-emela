@@ -176,8 +176,11 @@ private[emela] final class WireCodec(unit: CompilationUnit, ref: String => Strin
         case _ if writing => entries(t.fields, "value")
         case _ => construct(t, t.fields.map(f => member(f, s"wire_key(value, ${literal(key(f))})")))
       val (from, to) = if writing then (data(t.id), "Dynamic.Dynamic") else ("Dynamic.Dynamic", data(t.id))
-      val expression = if writing && !(cbor && t.kind == UNION) && (t.kind == ENUM || t.kind == INT_ENUM || !t.fields.exists(f => mayFail(f.target))) then body
-        else s"{ $body } escape { _ -> fail InvalidWire }"
+      val needsEscape =
+        if !writing then t.kind != STRUCTURE || t.fields.nonEmpty
+        else if t.kind == ENUM || t.kind == INT_ENUM then false
+        else (cbor && t.kind == UNION) || t.fields.exists(f => mayFail(f.target))
+      val expression = if needsEscape then s"{ $body } escape { _ -> fail InvalidWire }" else body
       functions(name) = s"""fn $name(value: $from) -> $to fails InvalidWire {
                            |  $expression
                            |}""".stripMargin

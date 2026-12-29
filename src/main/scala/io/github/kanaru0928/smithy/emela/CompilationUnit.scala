@@ -15,7 +15,8 @@ private[emela] case class Field(
     enumValue: Option[String | Int],
     source: SourceLocation,
     timestamp: Option[String],
-    xml: XmlInfo
+    xml: XmlInfo,
+    contextParam: Option[String] = None
 )
 
 private[emela] case class DataType(
@@ -40,7 +41,13 @@ private[emela] case class Operation(
     errors: Vector[ShapeId],
     bearer: Boolean,
     sigV4: Boolean,
-    http: Option[HttpOperation]
+    http: Option[HttpOperation],
+    hostPrefix: Option[String] = None,
+    unsignedPayload: Boolean = false,
+    checksumRequired: Boolean = false,
+    eventStream: Boolean = false,
+    staticContextParams: Vector[(String, String)] = Vector.empty,
+    operationContextParams: Vector[(String, String)] = Vector.empty
 ):
   def references: Vector[ShapeId] = Vector(input, output) ++ errors
 
@@ -54,7 +61,10 @@ private[emela] case class CompilationUnit(
     version: String,
     namespace: Option[String],
     noWrapping: Boolean,
-    queryCompatible: Boolean
+    queryCompatible: Boolean,
+    signingName: Option[String] = None,
+    endpointRules: Option[String] = None,
+    awsSdk: Boolean = false
 ):
   def sigV4 = operations.exists(_.sigV4)
   def bearer = operations.exists(_.bearer)

@@ -39,7 +39,7 @@ private[emela] final class XmlSchema(unit: CompilationUnit):
       s"XmlField(${literal(key)}, ${literal(local)}, $uri, $attr, $flat, ${shape(f.target, ec2)})"
     t.kind match
       case STRUCTURE | UNION | LIST | MAP =>
-        val name = (if ec2 then "ec2_" else "xml_") + Names.snake(t.name)
+        val name = (if ec2 then "ec2_" else "xml_shape_") + Names.snake(t.name)
         if !definitions.contains(name) then
           definitions(name) = ""
           val body = t.kind match

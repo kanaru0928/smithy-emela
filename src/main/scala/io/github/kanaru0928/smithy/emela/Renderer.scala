@@ -16,10 +16,18 @@ private[emela] object Renderer:
 private final class RendererImpl(unit: CompilationUnit):
   import ShapeType.*
   private val imports = scala.collection.mutable.SortedSet.empty[String]
+  private lazy val qualifiedImports = unit.declarations.iterator.flatMap { t =>
+    Iterator.single(t.name) ++ t.fields.iterator.map(_.name)
+  }.filter(Names.standardModules).toSet
 
   private def standard(name: String): String =
-    if Set("Bytes", "Instant", "Map", "Dynamic")(name) then imports += s"import Std.$name.{$name}"
-    name
+    if !Names.standardModules(name) then name
+    else if unit.awsSdk && qualifiedImports(name) then
+      imports += s"import Std.$name"
+      s"$name.$name"
+    else
+      imports += s"import Std.$name.{$name}"
+      name
 
   private def fieldType(f: Field, path: Set[ShapeId] = Set.empty): String =
     val t = typeName(f.target, path)
@@ -68,12 +76,13 @@ private final class RendererImpl(unit: CompilationUnit):
     val names =
       if http then unit.declarations.map(_.name)
       else unit.operations.flatMap(_.references).filterNot(_ == Primitive.unit).map(unit.byId(_).name)
-    val (qualified, direct) = names.distinct.sorted.partition(local)
+    def qualify(name: String): Boolean = unit.awsSdk || local(name)
+    val (qualified, direct) = names.distinct.sorted.partition(qualify)
     val dependencies = if http then HttpClient.imports(unit) else Vector.empty
     val lines = dependencies ++ Vector(runtimeImport) ++
       Option.when(qualified.nonEmpty && direct.isEmpty)(s"import ${unit.typeModule}") ++
       Option.when(direct.nonEmpty)(s"import ${unit.typeModule}.{${direct.mkString(", ")}}")
-    def ref(name: String) = if local(name) then s"${unit.typeModule}.$name" else name
+    def ref(name: String) = if qualify(name) then s"${unit.typeModule}.$name" else name
     def data(id: ShapeId) = ref(unit.byId(id).name)
     val methods = unit.operations.map { op =>
       val args = if op.input == Primitive.unit then "" else s"input: ${data(op.input)}"

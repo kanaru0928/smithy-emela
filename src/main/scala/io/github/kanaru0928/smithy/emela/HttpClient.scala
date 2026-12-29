@@ -6,6 +6,8 @@ import software.amazon.smithy.model.shapes.{ShapeId, ShapeType}
 
 private[emela] object HttpClient:
   def imports(unit: CompilationUnit): Vector[String] =
+    if unit.awsSdk && unit.sigV4 && unit.bearer then
+      throw SmithyBuildException(s"${unit.service}: select SigV4 and Bearer operations separately")
     val extra = unit.protocol.get.split("#").last match
       case "rpcv2Cbor" => Vector("CborEmela", "SmithyEmelaRuntime.Protocol.RpcV2Cbor")
       case "restXml" => Vector("XmlEmela", "SmithyEmelaRuntime.Protocol.RestXml")
@@ -13,7 +15,8 @@ private[emela] object HttpClient:
         Vector("XmlEmela", "SmithyEmelaRuntime.Protocol.RestXml", "SmithyEmelaRuntime.Protocol.Query")
       case "restJson1" => Vector("SmithyEmelaRuntime.Protocol.RestJson1")
       case _ => Vector("SmithyEmelaRuntime.Protocol.RestJson1", "SmithyEmelaRuntime.Protocol.AwsJson")
-    val aws = if unit.sigV4 then Vector("AwsRuntime", "Std.Clock") else Vector.empty
+    val aws = Option.when(unit.awsSdk || unit.sigV4)("AwsRuntime").toVector ++
+      Option.when(unit.sigV4)("Std.Clock")
     (extra ++ aws ++ Option.when(unit.bearer || unit.sigV4)("SmithyEmelaRuntime.Auth") ++ Vector("Client", "SmithyEmelaRuntime.Http",
       "SmithyEmelaRuntime.Scalar", "Std.Bytes", "Std.Dynamic", "Std.Dynamic.Number",
       "Std.Http.Request", "Std.Map", "Std.Json")).map("import " + _)
@@ -48,9 +51,10 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
       h.request.filter(_.location == loc)
     val uri = h.uri.split("\\?", 2)
     // AwsRuntime already placed the bucket in the host or the endpoint path.
-    if s3 && uri.head != "/{Bucket}" then
+    if s3 && !unit.awsSdk && uri.head != "/{Bucket}" then
       throw SmithyBuildException(s"${op.id}: unsupported S3 bucket path")
-    var path = literal(if s3 then "/" else uri.head)
+    val suffix = if s3 then uri.head.stripPrefix("/{Bucket}") else uri.head
+    var path = literal(if suffix.isEmpty then "/" else suffix)
     val labels = at(LABEL).filterNot(b => s3 && b.name == "Bucket").zipWithIndex.map { (b, i) =>
       val f = field(b)
       val greedy = path.contains(s"{${b.name}+}")
@@ -177,14 +181,132 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
     val result = construct(t, args)
     if needsDoc then s"{ doc = $document\n      $result }" else result
 
+  private def memberField(id: ShapeId, name: String): Field =
+    unit.byId(id).fields.find(_.id.getMember.get == name).getOrElse(
+      throw SmithyBuildException(s"$id: missing endpoint member $name"))
+
+  private def stringValue(f: Field, value: String): String =
+    if unit.byId(f.target).declared then s"$value.value" else value
+
+  private def requiredInput(f: Field): String =
+    if f.optional then s"Option.or_fail(input.${f.name}, InvalidWire)" else s"input.${f.name}"
+
+  // These are the four JMESPath expressions used by the AWS DynamoDB model.
+  private def operationValues(op: Operation, path: String): String =
+    def table(id: ShapeId, value: String): String =
+      val f = memberField(id, "TableName")
+      stringValue(f, s"$value.${f.name}")
+    path match
+      case "keys(RequestItems)" =>
+        s"Map.keys(${requiredInput(memberField(op.input, "RequestItems"))})"
+      case "TableCreationParameters.TableName" =>
+        val f = memberField(op.input, "TableCreationParameters")
+        s"[${table(f.target, requiredInput(f))}]"
+      case "TransactItems[*].Get.TableName" |
+          "TransactItems[*].[ConditionCheck.TableName, Put.TableName, Delete.TableName, Update.TableName][]" =>
+        val items = memberField(op.input, "TransactItems")
+        val id = unit.byId(items.target).fields.head.target
+        if path.endsWith(".Get.TableName") then
+          val f = memberField(id, "Get")
+          s"List.map(${requiredInput(items)}, |item| ${table(f.target, s"item.${f.name}")})"
+        else
+          val tables = Vector("ConditionCheck", "Put", "Delete", "Update").map { name =>
+            val f = memberField(id, name)
+            s"Option.map(item.${f.name}, |v| ${table(f.target, "v")})"
+          }
+          s"List.flat_map(${requiredInput(items)}, |item| List.filter_map([${tables.mkString(", ")}], |v| v))"
+      case _ => throw SmithyBuildException(s"${op.id}: unsupported endpoint parameter path $path")
+
+  private def awsParameters(op: Operation): String =
+    val fixed = op.staticContextParams.map { (name, value) => s"Some((${literal(name)}, ${literal(value)}))" }
+    val members = unit.byId.get(op.input).toVector.flatMap(_.fields).flatMap { f =>
+      f.contextParam.map { name =>
+        val bucketLabel = s3 && name == "Bucket" && op.http.exists(_.uri.startsWith("/{Bucket}"))
+        if f.optional && !bucketLabel then
+          s"Option.map(input.${f.name}, |x| (${literal(name)}, ${stringValue(f, "x")}))"
+        else s"Some((${literal(name)}, ${stringValue(f, requiredInput(f))}))"
+      }
+    }
+    val pairs = fixed ++ members
+    val base = if pairs.isEmpty then "[]" else pairs.mkString("List.filter_map([", ", ", "], |p| p)")
+    op.operationContextParams.foldLeft(base) { case (acc, (name, path)) =>
+      s"List.append($acc, List.map(${operationValues(op, path)}, |v| (${literal(name)}, v)))"
+    }
+
+  // S3 Control rules resolve account hosts and ARN-specific exceptions themselves.
+  private def prefix(op: Operation): Option[String] =
+    op.hostPrefix.filterNot(_ => unit.service.getNamespace == "com.amazonaws.s3control")
+
+  private def awsHelpers: Vector[String] =
+    val rules = unit.endpointRules.getOrElse(throw SmithyBuildException(s"${unit.service}: missing endpoint rules"))
+    val resolve =
+      s"""fn resolve_endpoint(region: String, parameters: List[(String, String)]) {
+         |  AwsRuntime.resolve_rules(${literal(rules)}, ${literal(unit.signingName.getOrElse(""))}, region, parameters)
+         |}""".stripMargin
+    val prefixes = unit.operations.filterNot(_.eventStream).flatMap(prefix)
+    Vector(resolve) ++ Option.when(prefixes.nonEmpty) {
+      """fn prefix_endpoint(endpoint: AwsRuntime.Resolved, prefix: String) {
+        |  String.split(endpoint.url, "://") match {
+        |    ["https", host] -> AwsRuntime.Resolved(url: "https://#{prefix}#{host}", ..endpoint)
+        |    _ -> fail InvalidWire
+        |  }
+        |}""".stripMargin
+    } ++ Option.when(prefixes.exists(_.contains("{"))) {
+      """fn host_label(value: String) {
+        |  valid = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+        |  if (value == "" || String.length(value) > 63 || String.starts_with(value, "-")
+        |    || String.ends_with(value, "-") || !List.all(String.chars(value), |c| String.contains(valid, c))) {
+        |    fail InvalidWire
+        |  }
+        |  value
+        |}""".stripMargin
+    }
+
+  private def awsRequest(op: Operation, inputArg: String, failure: String => String): String =
+    val invalid = failure("Input")
+    val auth = failure("Auth")
+    val resolve = s"endpoint = resolve_endpoint(self.config.region, ${awsParameters(op)}) escape { _ -> $invalid }"
+    val rewrite = prefix(op).map { template =>
+      val value = raw"\{([^}]+)\}".r.replaceAllIn(literal(template), m =>
+        val f = memberField(op.input, m.group(1))
+        s"#{host_label(${stringValue(f, requiredInput(f))})}")
+      s"endpoint = prefix_endpoint(endpoint, $value) escape { _ -> $invalid }"
+    }
+    val checksum = Option.when(op.checksumRequired)(
+      s"headers = AwsRuntime.checksum_headers(headers, raw.body) escape { _ -> $auth }")
+    val authorize = if op.sigV4 then
+      val sign = if op.unsignedPayload then "sign_unsigned" else "sign"
+      val verb = op.http.map(_.method).getOrElse("POST")
+      Vector("clock <- Clock.Clock", "now = clock.now()",
+        s"""AwsRuntime.expires_at(self.config.credentials) match {
+           |        Some(end) where now >= end -> $auth
+           |        _ -> ()
+           |      }""".stripMargin,
+        s"""headers = AwsRuntime.$sign(self.config.credentials, endpoint, now, "$verb", raw.url, headers, raw.body) escape { _ -> $auth }""")
+    else if op.bearer then
+      Vector(s"""if List.any(headers, |(k, _)| String.to_ascii_lowercase(k) == "authorization") { $auth }""",
+        """headers = [("Authorization", "Bearer #{self.config.token}"), ..headers]""")
+    else Vector.empty
+    val steps = Vector(resolve) ++ rewrite ++ Vector(
+      s"raw = request_${op.name}(endpoint.url$inputArg) escape { _ -> $invalid }",
+      "headers = List.append(endpoint.headers, raw.headers)") ++ checksum ++ authorize :+
+      "Client.Request(headers:, ..raw)"
+    steps.mkString("{\n      ", "\n      ", "\n    }")
+
   private def method(op: Operation): String =
     val (params, inputArg) = if op.input == Primitive.unit then ("resume", "") else ("input, resume", ", input")
     def failure(kind: String) =
       s"""fail $runtime(operation: "${op.id.getName}", kind: SmithyEmelaRuntime.$kind)"""
+    if unit.awsSdk && op.eventStream then
+      val unused = if op.input == Primitive.unit then "resume" else "_input, resume"
+      return s"""  suspend fn ${op.name}($unused) {
+                |    ${failure("Input")}
+                |  }""".stripMargin
     val decode = failure("Decode(status: response.status)")
     val unknown = failure("UnknownServiceError(status: response.status, code: code)")
     val success = if op.output == Primitive.unit then "resume(())" else
-      s"""output = ${response(op, op.output, false)} escape { _ -> $decode }
+      val recover = if unit.awsSdk && unit.byId(op.output).fields.isEmpty then "" else s" escape { _ -> $decode }"
+      s"""output = ${response(op, op.output, false)}$recover
          |      resume(output)""".stripMargin
     def errorName(id: ShapeId) =
       if cbor then id.toString
@@ -226,7 +348,8 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
         |      document = Some(RestJson1.parse_document(response.body)) escape { _ -> None }
         |      code = RestJson1.error_code(header, document)""".stripMargin
     val prepare = s"""request_${op.name}(self.config.endpoint$inputArg) escape { _ -> ${failure("Input")} }"""
-    val authorized = if op.sigV4 then
+    val authorized = if unit.awsSdk then awsRequest(op, inputArg, failure)
+    else if op.sigV4 then
       def endpointField(name: String): String =
         val member = unit.byId.get(op.input).flatMap(_.fields.find(_.id.getMember.get == name))
           .filter(f => unit.byId(f.target).kind == ShapeType.STRING)
@@ -283,7 +406,7 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
        |  }""".stripMargin
 
   def render: String =
-    val requests = unit.operations.map(request)
+    val requests = unit.operations.filterNot(op => unit.awsSdk && op.eventStream).map(request)
     val methods = unit.operations.map(method)
     val config = unit.config
     val configuration = if unit.sigV4 then
@@ -294,15 +417,17 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
          |  credentials = Auth.resolve(provider)
          |  $config(region:, credentials:)
          |}""".stripMargin
+    else if unit.awsSdk && !unit.bearer then s"pub type $config(region: String)"
     else if !unit.bearer then s"pub type $config(endpoint: String)" else
-      s"""pub opaque type $config(endpoint: String, token: String)
+      val address = if unit.awsSdk then "region" else "endpoint"
+      s"""pub opaque type $config($address: String, token: String)
          |
-         |pub fn make_config(endpoint: String, provider: Auth.Provider[String]) -> $config
+         |pub fn make_config($address: String, provider: Auth.Provider[String]) -> $config
          |  fails Auth.ConfigError uses { ProcessHost, Async } {
          |  token = Auth.resolve(provider)
          |  if String.trim(token) == "" { fail Auth.ConfigError }
          |  Http.validate_header("Authorization", token) escape { _ -> fail Auth.ConfigError }
-         |  $config(endpoint:, token:)
+         |  $config($address:, token:)
          |}""".stripMargin
     val handler =
       s"""$configuration
@@ -313,5 +438,5 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
          |${methods.mkString("\n\n")}
          |}""".stripMargin
     val helpers = Vector("wire") ++ Option.when(xml)("xml") ++ Option.when(query)("query") ++ Option.when(cbor)("cbor")
-    val sections = helpers.map(resource) ++ schema.definitions.values ++ functions.values ++ requests
+    val sections = helpers.map(resource) ++ (if unit.awsSdk then awsHelpers else Vector.empty) ++ schema.definitions.values ++ functions.values ++ requests
     "\n" + (sections :+ handler).mkString("\n\n") + "\n"

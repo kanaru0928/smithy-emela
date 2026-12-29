@@ -4,6 +4,7 @@ import java.util.Locale
 import software.amazon.smithy.model.shapes.ShapeType
 
 private[emela] object Names:
+  val standardModules = Set("Bytes", "Instant", "Map", "Dynamic")
   private val reserved = Set(
     "fn", "type", "enum", "error", "const", "trait", "impl", "effect", "handler",
     "layer", "import", "pub", "opaque", "suspend", "if", "else", "match", "where",
@@ -43,11 +44,27 @@ private[emela] object Names:
     else s
 
 private[emela] object CollisionAvoidance:
+  private val reservedVariants = Set("None", "Some", "True", "False", "Less", "Equal", "Greater", "External", "Self")
+  private val standard = Primitive.names.values.toSet ++ Set("List", "Map", "Option", "Never")
+
   private def fresh(base: String, used: Set[String]): String =
     if !used(base) then base
     else Iterator.from(2).map(i => base + i).find(n => !used(n)).get
 
-  def apply(unit: CompilationUnit): CompilationUnit =
+  private def avoidPrelude(unit: CompilationUnit): CompilationUnit =
+    val reserved = (standard -- Names.standardModules) ++ reservedVariants ++ Set("Ordering", "Capability")
+    var used = unit.declarations.map(_.name).toSet
+    val renamed = unit.types.map { t =>
+      if !t.declared || !reserved(t.name) then t
+      else
+        val name = fresh(t.name + "Value", used)
+        used += name
+        t.copy(name = name)
+    }
+    unit.copy(types = renamed)
+
+  def apply(input: CompilationUnit): CompilationUnit =
+    val unit = if input.awsSdk then avoidPrelude(input) else input
     val problems = Diagnostics()
     def check(entries: Vector[(String, String)], upper: Boolean): Unit =
       entries.groupMap(_._2)(_._1).foreach { (name, ids) =>
@@ -56,11 +73,11 @@ private[emela] object CollisionAvoidance:
           problems.add(ids.sorted.mkString(", "), s"invalid or duplicate identifier '$name', rename it")
       }
 
-    val standard = Primitive.names.values.toSet ++ Set("List", "Map", "Option", "Never")
     val declared = unit.declarations.map(t => t.id.toString -> t.name)
     check(declared, true)
     (declared :+ (unit.service.toString -> unit.effect)).foreach { (id, name) =>
-      if standard(name) then problems.add(id, s"$name is a standard type, rename it")
+      if standard(name) && !(unit.awsSdk && Names.standardModules(name)) then
+        problems.add(id, s"$name is a standard type, rename it")
     }
     if !Names.validType(unit.effect) then problems.add(unit.service, "choose a valid effect name")
     check(unit.operations.map(o => o.id.toString -> o.name), false)
@@ -68,17 +85,20 @@ private[emela] object CollisionAvoidance:
     val constructors = unit.declarations.filterNot(t => variantKinds(t.kind)).map(_.name).toSet
     val types = unit.types.map { t =>
       val variants = variantKinds(t.kind)
-      check(t.fields.map(f => f.id.toString -> f.name), variants)
+      val members = t.fields.map(f => f.id.toString -> f.name)
+      if !unit.awsSdk || !variants then check(members, variants)
       if !variants then t
       else
         var reserved = constructors ++ t.fields.map(_.name)
         val fields = t.fields.map { f =>
-          if !constructors(f.name) then f
+          val escape = unit.awsSdk && reservedVariants(f.name)
+          if !escape && !constructors(f.name) then f
           else
-            val name = fresh(t.name + f.name, reserved)
+            val name = fresh(if escape then f.name + "Value" else t.name + f.name, reserved)
             reserved += name
             f.copy(name = name)
         }
+        if unit.awsSdk then check(fields.map(f => f.id.toString -> f.name), true)
         t.copy(fields = fields, unknown = fresh("Unknown", reserved))
     }
     problems.validate()

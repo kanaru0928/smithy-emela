@@ -27,17 +27,18 @@ private[emela] object HttpOperation:
     }
 
   def resolve(model: Model, op: OperationShape, errors: Vector[ShapeId],
-      protocol: String, problems: Diagnostics): Option[HttpOperation] =
-    for traitId <- Vector(HttpChecksumRequiredTrait.ID, RequestCompressionTrait.ID) if op.hasTrait(traitId) do
-      problems.add(op.getId, s"unsupported $traitId, select an operation without this requirement")
-    if op.hasTrait(EndpointTrait.ID) then
-      problems.add(op.getId, "host rewriting is unsupported, remove @endpoint")
-    (Vector(op.getInputShape, op.getOutputShape) ++ errors).foreach { id =>
-      model.expectShape(id).members.asScala.foreach { m =>
-        if m.getMemberTrait(model, classOf[StreamingTrait]).isPresent then
-          problems.add(op.getId, s"streaming ${m.getId} is unsupported, use a buffered payload")
+      protocol: String, problems: Diagnostics, awsSdk: Boolean): Option[HttpOperation] =
+    if !awsSdk then
+      for traitId <- Vector(HttpChecksumRequiredTrait.ID, RequestCompressionTrait.ID) if op.hasTrait(traitId) do
+        problems.add(op.getId, s"unsupported $traitId, select an operation without this requirement")
+      if op.hasTrait(EndpointTrait.ID) then
+        problems.add(op.getId, "host rewriting is unsupported, remove @endpoint")
+      (Vector(op.getInputShape, op.getOutputShape) ++ errors).foreach { id =>
+        model.expectShape(id).members.asScala.foreach { m =>
+          if m.getMemberTrait(model, classOf[StreamingTrait]).isPresent then
+            problems.add(op.getId, s"streaming ${m.getId} is unsupported, use a buffered payload")
+        }
       }
-    }
     if !Set("aws.protocols#restJson1", "aws.protocols#restXml")(protocol) then return None
 
     val http = op.getTrait(classOf[HttpTrait]).toScala
