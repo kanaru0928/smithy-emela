@@ -80,6 +80,17 @@ fn unknown_service_error() {
 }
 
 @test
+fn error_identifier_priority() {
+  body = "{\"__type\":\"UserNotFound\",\"message\":\"missing\"}"
+  headers = [("X-Amzn-Errortype", "example#Other:detail")]
+  check_reply(Some(Response(headers:, ..response(404, body))), "404:Other")
+  empty = [("X-Amzn-Errortype", "")]
+  check_reply(Some(Response(headers: empty, ..response(404, body))), "missing:missing")
+  fallback = "{\"__type\":42,\"code\":\"UserNotFound\",\"message\":\"missing\"}"
+  check_reply(Some(response(400, fallback)), "missing:missing")
+}
+
+@test
 fn invalid_response() {
   check_reply(Some(response(200, "{}")), "decode:200")
   check_reply(Some(response(200, "{")), "decode:200")

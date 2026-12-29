@@ -47,3 +47,13 @@ fn bearer_scope() {
     _ -> assert(False)
   }
 }
+
+@test
+fn provider_failure() {
+  provider: Auth.Provider[String] = Auth.Provider(load: || fail Auth.ConfigError)
+  rejected = {
+    _ = Catalog.make_config("https://example.test", provider)
+    False
+  } escape { Auth.ConfigError -> True }
+  assert(rejected)
+}

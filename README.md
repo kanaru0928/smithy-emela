@@ -6,6 +6,8 @@ REST JSON、REST XML、AWS JSON 1.0・1.1、AWS Query、EC2 Query、RPC v2 CBOR 
 未対応のプロトコルやバインディングを検出すると、ファイルを書き込まずに診断を返します。
 
 生成した契約は [smithy-emela-runtime](https://github.com/kanaru0928/smithy-emela-runtime) の共通エラー `ClientError` を使います。
+モデルエラーは個別の型として生成され、`escape` で共通エラーと区別できます。
+複数の SDK で同じ `ClientError` を捕捉し、`kind` から [失敗の種類](docs/http.md#応答と失敗) を判別できます。
 HTTP クライアントには [http-client-emela](https://github.com/kanaru0928/http-client-emela) も必要です。
 XML と Query には `xml-emela` v0.2.1、RPC v2 CBOR には `cbor-emela` v0.1.0 を直接依存に追加します。
 [HTTP Bearer 認証](docs/design.md#認証) を使えます。

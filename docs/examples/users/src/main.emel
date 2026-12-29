@@ -1,5 +1,5 @@
 import UserService.{UserService}
-import SmithyEmelaRuntime.{ClientError}
+import SmithyEmelaRuntime.{ClientError, Transport}
 import UserServiceTypes.{User, GetUserInput, GetUserOutput, UserNotFound}
 
 pub fn get_user_name(id: String) -> String
@@ -41,5 +41,28 @@ fn missing() -> () fails ClientError {
       UserNotFound(message) -> message == "User not found"
     }
     assert(caught)
+  }
+}
+
+handler OfflineUserService: UserService {
+  suspend fn get_user(input, resume) {
+    fail ClientError(operation: "GetUser", kind: Transport)
+  }
+}
+
+@test
+fn offline() {
+  with OfflineUserService {
+    caught = {
+      get_user_name("123")
+      False
+    } escape {
+      UserNotFound(_) -> False
+      ClientError(operation:, kind:) -> kind match {
+        Transport -> operation == "GetUser"
+        _         -> False
+      }
+    }
+    assert (caught)
   }
 }

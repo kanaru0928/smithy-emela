@@ -95,6 +95,18 @@ pub fn configs() -> (UserService.UserServiceClientConfig, AdminUsers.UserService
 | `example.users#GetUser` | 入出力 ID、`UserNotFound`、操作名の変換 | `suspend fn get_user(input: GetUserInput) -> GetUserOutput` と `fails` |
 | `example.users#UserService` | サービス名から 2 ファイルのパスを決定 | `user_service.emel`、`user_service_types.emel` |
 
+### 操作のエラー
+
+操作固有とサービス共通のモデルエラーを shape ID で重複排除し、ID の昇順に `fails` に並べる。
+最後にコアから import した `ClientError` を一度だけ加える。
+モデルエラーがない操作も `fails ClientError` とする。
+契約だけを生成する場合も同じ規則を使う。
+
+型モジュールにはモデルの `@error` を個別の `pub error` として出力する。
+コアの `ClientError` と `ClientErrorKind` は外部参照として扱い、生成補助名の採番対象に含めない。
+モデルに同名の型がある場合は既存のモジュール修飾規則で区別する。
+HTTP handler は [応答と失敗](http.md#応答と失敗) の照合に元のエラー shape 名を使い、`ClientError.operation` には変換前の操作名を渡す。
+
 ## 省略可能性
 
 [NullableIndex.isMemberNullable](https://github.com/smithy-lang/smithy/blob/1.75.1/smithy-model/src/main/java/software/amazon/smithy/model/knowledge/NullableIndex.java) に `CheckMode.CLIENT` を指定する。構造体とコレクションの各位置で一度だけ判定し、同じ位置を二重に Option で包まない。
