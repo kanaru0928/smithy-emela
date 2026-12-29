@@ -21,9 +21,23 @@ lazy val aws = project
   .settings(common)
   .settings(name := "smithy-aws-emela")
 
+lazy val generate = taskKey[Unit]("Generate the AWS SDK Pomes with Smithy Build")
+
+lazy val sdk = project
+  .in(file("sdk"))
+  .dependsOn(aws)
+  .settings(common)
+  .settings(
+    name := "smithy-emela-sdk",
+    publish / skip := true,
+    generate := Def.uncached {
+      (Compile / fgRunMain).toTask(" io.github.kanaru0928.smithy.emela.GenerateAws").value
+    }
+  )
+
 lazy val root = project
   .in(file("."))
-  .aggregate(core, aws)
+  .aggregate(core, aws, sdk)
   .dependsOn(aws)
   .settings(common)
   .settings(

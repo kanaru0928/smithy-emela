@@ -1,7 +1,7 @@
 import AwsRuntime
 import Client.{Response, TestHttp, TestServer}
-import Sdk.{AmazonS3, AmazonS3Client}
-import SdkTypes
+import Lib.{AmazonS3, AmazonS3Client}
+import Types
 import SmithyEmelaRuntime.{ClientError}
 import SmithyEmelaRuntime.Auth
 import Std.Bytes
@@ -13,10 +13,10 @@ import Std.State
 fn signed_binary_get_and_event_stream_rejection() {
   now = Instant.parse("2026-01-01T00:00:00.000Z")
   creds = AwsRuntime.credentials("EXAMPLE", "secret", None, None)
-  config = Sdk.make_config("eu-west-1", Auth.fixed(creds))
-  bucket = Some(SdkTypes.BucketName(value: "example-bucket"))
-  key = Some(SdkTypes.ObjectKey(value: "a/b c"))
-  get = SdkTypes.GetObjectRequest(
+  config = Lib.make_config("eu-west-1", Auth.fixed(creds))
+  bucket = Some(Types.BucketName(value: "example-bucket"))
+  key = Some(Types.ObjectKey(value: "a/b c"))
+  get = Types.GetObjectRequest(
     bucket:,
     key:,
     if_match: None,
@@ -39,24 +39,21 @@ fn signed_binary_get_and_event_stream_rejection() {
     expected_bucket_owner: None,
     checksum_mode: None,
   )
-  select = SdkTypes.SelectObjectContentRequest(
+  select = Types.SelectObjectContentRequest(
     bucket:,
     key:,
-    expression: Some(SdkTypes.Expression(value: "SELECT * FROM S3Object")),
-    expression_type: Some(SdkTypes.Sql),
+    expression: Some(Types.Expression(value: "SELECT * FROM S3Object")),
+    expression_type: Some(Types.Sql),
     input_serialization: Some(
-      SdkTypes.InputSerialization(
+      Types.InputSerialization(
         csv: None,
         compression_type: None,
-        json: Some(SdkTypes.JsonInput(type_value: Some(SdkTypes.Document))),
+        json: Some(Types.JsonInput(type_value: Some(Types.Document))),
         parquet: None,
       ),
     ),
     output_serialization: Some(
-      SdkTypes.OutputSerialization(
-        csv: None,
-        json: Some(SdkTypes.JsonOutput(record_delimiter: None)),
-      ),
+      Types.OutputSerialization(csv: None, json: Some(Types.JsonOutput(record_delimiter: None))),
     ),
     sse_customer_algorithm: None,
     sse_customer_key: None,

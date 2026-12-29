@@ -25,4 +25,5 @@ do
   cp "$work/$module/src/main/resources/META-INF/smithy/"*.smithy "$work/traits/"
 done
 
-sbt "Test / runMain io.github.kanaru0928.smithy.emela.GenerateAws $work/aws-models $work/traits $work/generated"
+AWS_MODELS="$PWD/$work/aws-models" SMITHY_TRAITS="$PWD/$work/traits" SDK_OUTPUT="$PWD/$work/generated" \
+  sbt --server --batch sdk/generate

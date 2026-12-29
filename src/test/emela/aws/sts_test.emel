@@ -1,7 +1,7 @@
 import AwsRuntime
 import Client.{Response, TestHttp, TestServer}
-import Sdk.{AWSSecurityTokenServiceV20110615, AWSSecurityTokenServiceV20110615Client}
-import SdkTypes
+import Lib.{AWSSecurityTokenServiceV20110615, AWSSecurityTokenServiceV20110615Client}
+import Types
 import SmithyEmelaRuntime.Auth
 import Std.Bytes
 import Std.Clock.{TestClock}
@@ -12,7 +12,7 @@ import Std.State
 fn regional_sts_signs_query_request() {
   now = Instant.parse("2026-01-01T00:00:00.000Z")
   creds = AwsRuntime.credentials("EXAMPLE", "secret", Some("session"), None)
-  config = Sdk.make_config("eu-west-1", Auth.fixed(creds))
+  config = Lib.make_config("eu-west-1", Auth.fixed(creds))
   reply = Response(
     status: 200,
     headers: [],
@@ -28,7 +28,7 @@ fn regional_sts_signs_query_request() {
         now,
         || with TestClock, AWSSecurityTokenServiceV20110615Client(config:) {
           client <- AWSSecurityTokenServiceV20110615
-          response = client.get_caller_identity(SdkTypes.GetCallerIdentityRequest())
+          response = client.get_caller_identity(Types.GetCallerIdentityRequest())
           assert Option.map(response.account, |account| account.value) == Some("123")
         },
       )
@@ -56,11 +56,11 @@ fn regional_sts_signs_query_request() {
 fn web_identity_omits_aws_credentials() {
   now = Instant.parse("2026-01-01T00:00:00.000Z")
   creds = AwsRuntime.credentials("EXAMPLE", "secret", Some("session"), None)
-  config = Sdk.make_config("eu-west-1", Auth.fixed(creds))
-  input = SdkTypes.AssumeRoleWithWebIdentityRequest(
-    role_arn: Some(SdkTypes.ArnType(value: "arn:aws:iam::123456789012:role/example")),
-    role_session_name: Some(SdkTypes.RoleSessionNameType(value: "test")),
-    web_identity_token: Some(SdkTypes.ClientTokenType(value: "web-identity")),
+  config = Lib.make_config("eu-west-1", Auth.fixed(creds))
+  input = Types.AssumeRoleWithWebIdentityRequest(
+    role_arn: Some(Types.ArnType(value: "arn:aws:iam::123456789012:role/example")),
+    role_session_name: Some(Types.RoleSessionNameType(value: "test")),
+    web_identity_token: Some(Types.ClientTokenType(value: "web-identity")),
     provider_id: None,
     policy_arns: None,
     policy: None,

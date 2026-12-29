@@ -17,8 +17,9 @@ XML と Query には `xml-emela` v0.2.1、RPC v2 CBOR には `cbor-emela` v0.1.0
 ## AWS SDK の生成
 
 [`"awsSdk": true` の設定](docs/generation.md#aws-sdk-向けの設定)で、固定版の AWS モデル 459 サービス、20,985 操作を対象に SDK のソースを生成できます。
-[一括生成の手順](docs/aws-generation.md)では、操作ごとに SigV4、Bearer、匿名のいずれかを選択します。
-生成したクライアントには `aws-emela-runtime` の未公開の拡張が必要です。
+[一括生成の手順](docs/aws-generation.md)に従い、`sbt sdk/generate` を実行するとサービスごとに Pome を生成します。
+操作ごとに SigV4、Bearer、匿名のいずれかを選択します。
+生成したクライアントには `aws-emela-runtime` のエンドポイント解決や署名の拡張が必要です。
 EventStream の 33 操作は呼び出すと送信前に失敗し、ストリーミングの blob は全体をメモリに保持します。
 
 ## 開発
@@ -32,7 +33,7 @@ sbt package
 
 テストはプラグインの検出、モデルの変換、生成ファイルのパスと内容、失敗時の診断を検証します。
 `sbt package` で作成した JAR のうち、配布するのは次の 2 つです。
-ルートプロジェクトの `smithy-emela-root` は結合テスト用で、配布対象から除外しています。
+結合テスト用の `root` と AWS SDK 生成用の `sdk` は配布対象から除外しています。
 依存ライブラリは同梱されません。
 
 | sbt プロジェクト | JAR | 機能 |
