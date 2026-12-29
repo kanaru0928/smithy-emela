@@ -64,10 +64,22 @@ private[emela] object CollisionAvoidance:
     }
     if !Names.validType(unit.effect) then problems.add(unit.service, "choose a valid effect name")
     check(unit.operations.map(o => o.id.toString -> o.name), false)
+    val variantKinds = Set(ShapeType.ENUM, ShapeType.INT_ENUM, ShapeType.UNION)
+    val constructors = unit.declarations.filterNot(t => variantKinds(t.kind)).map(_.name).toSet
     val types = unit.types.map { t =>
-      val variants = Set(ShapeType.ENUM, ShapeType.INT_ENUM, ShapeType.UNION)(t.kind)
+      val variants = variantKinds(t.kind)
       check(t.fields.map(f => f.id.toString -> f.name), variants)
-      t.copy(unknown = fresh("Unknown", t.fields.map(_.name).toSet))
+      if !variants then t
+      else
+        var reserved = constructors ++ t.fields.map(_.name)
+        val fields = t.fields.map { f =>
+          if !constructors(f.name) then f
+          else
+            val name = fresh(t.name + f.name, reserved)
+            reserved += name
+            f.copy(name = name)
+        }
+        t.copy(fields = fields, unknown = fresh("Unknown", reserved))
     }
     problems.validate()
     unit.copy(types = types)

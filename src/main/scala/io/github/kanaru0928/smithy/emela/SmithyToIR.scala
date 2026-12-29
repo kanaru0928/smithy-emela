@@ -18,6 +18,19 @@ private[emela] final class Diagnostics:
     if messages.nonEmpty then throw SmithyBuildException(messages.mkString("\n"))
 
 private[emela] object SmithyToIR:
+  // Operations verified against the endpoint rules supported by AwsRuntime.
+  private val signedOperations = Map(
+    "com.amazonaws.lambda#AWSGirApiService" -> ("GetFunction", "lambda"),
+    "com.amazonaws.s3#AmazonS3" -> ("ListObjectsV2", "s3"),
+    "com.amazonaws.dynamodb#DynamoDB_20120810" -> ("GetItem", "dynamodb"),
+    "com.amazonaws.secretsmanager#secretsmanager" -> ("GetSecretValue", "secretsmanager"),
+    "com.amazonaws.sts#AWSSecurityTokenServiceV20110615" -> ("GetCallerIdentity", "sts"),
+    "com.amazonaws.ec2#AmazonEC2" -> ("DescribeInstances", "ec2"),
+    "com.amazonaws.cloudwatch#GraniteServiceVersion20100801" -> ("ListMetrics", "monitoring")
+  )
+  private val sigV4Id = ShapeId.from("aws.auth#sigv4")
+  private val sigV4aId = ShapeId.from("aws.auth#sigv4a")
+
   private val protocols = Set(
     "aws.protocols#restJson1", "aws.protocols#restXml", "aws.protocols#awsJson1_0",
     "aws.protocols#awsJson1_1", "aws.protocols#awsQuery", "aws.protocols#ec2Query",
@@ -79,13 +92,27 @@ private[emela] object SmithyToIR:
       val errors = op.getErrors(service).asScala.toVector.distinct.sortBy(_.toString)
       val auth = ServiceIndex.of(model).getEffectiveAuthSchemes(service, op).keySet.asScala.toSet
       val bearer = auth == Set(HttpBearerAuthTrait.ID)
-      if protocol.isDefined && auth.nonEmpty && !bearer then
+      val sigV4 = protocol.isDefined && (auth == Set(sigV4Id) ||
+        (id.getNamespace == "com.amazonaws.sts" && auth == Set(sigV4Id, sigV4aId)))
+      if sigV4 then
+        val signingName = service.findTrait(sigV4Id).toScala.flatMap(
+          _.toNode.expectObjectNode().getStringMember("name").toScala.map(_.getValue))
+        val supported = signedOperations.get(id.toString).exists { (operation, name) =>
+          op.getId == ShapeId.fromParts(id.getNamespace, operation) && signingName.contains(name)
+        }
+        if !supported || op.hasTrait("aws.auth#unsignedPayload") then
+          problems.add(op.getId, "unsupported SigV4 endpoint or signing requirements")
+      else if protocol.isDefined && auth.nonEmpty && !bearer then
         val ids = auth.toVector.map(_.toString).sorted.mkString(", ")
         problems.add(op.getId, s"unsupported authentication $ids, configure a compatible runtime")
       Operation(op.getId, Names.value(service.getContextualName(op)), op.getInputShape,
-        op.getOutputShape, errors, bearer,
+        op.getOutputShape, errors, bearer, sigV4,
         protocol.flatMap(HttpOperation.resolve(model, op, errors, _, problems)))
     }
+
+    if operations.exists(_.sigV4) then
+      operations.filterNot(_.sigV4).foreach(op =>
+        problems.add(op.id, "select SigV4 operations separately from other authentication schemes"))
 
     def xml(s: Shape): XmlInfo = XmlInfo(
       s.getTrait(classOf[XmlNameTrait]).toScala.map(_.getValue),
