@@ -6,9 +6,11 @@ import software.amazon.smithy.model.shapes.{ShapeId, ShapeType}
 private[emela] object Renderer:
   def apply(unit: CompilationUnit): Vector[(String, String)] =
     val renderer = RendererImpl(unit)
+    // Detect unrepresentable recursive collections before descending into their codecs.
+    val types = renderer.typeSource
     Vector(
       s"${unit.module}.emel" -> renderer.serviceSource,
-      s"${unit.module}_types.emel" -> renderer.typeSource
+      s"${unit.module}_types.emel" -> types
     ).sortBy(_._1)
 
 private final class RendererImpl(unit: CompilationUnit):
@@ -62,7 +64,7 @@ private final class RendererImpl(unit: CompilationUnit):
     val runtime = if unit.effect == "ClientError" then "SmithyEmelaRuntime.ClientError" else "ClientError"
     val runtimeImport = if runtime == "ClientError" then "import SmithyEmelaRuntime.{ClientError}"
       else "import SmithyEmelaRuntime"
-    val local = Set(unit.effect, unit.client, unit.config, "ClientError")
+    val local = Set(unit.effect, unit.client, unit.config, "ClientError", "InvalidWire", "XmlField", "XmlShape")
     val names =
       if http then unit.declarations.map(_.name)
       else unit.operations.flatMap(_.references).filterNot(_ == Primitive.unit).map(unit.byId(_).name)

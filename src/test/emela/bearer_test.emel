@@ -1,0 +1,49 @@
+import Catalog.{Catalog, CatalogClient}
+import CatalogTypes.{WriteInput}
+import Client.{TestHttp, TestServer, Response}
+import SmithyEmelaRuntime
+import SmithyEmelaRuntime.Auth
+import Std.Bytes
+import Std.Map
+import Std.State
+
+@test
+fn reject_credentials() {
+  List.each(["", " ", "bad\r\nheader"], |token| {
+    rejected = {
+      _ = Catalog.make_config("https://example.test", Auth.fixed(token))
+      False
+    } escape { Auth.ConfigError -> True }
+    assert(rejected)
+  })
+}
+
+@test
+fn bearer_scope() {
+  config = Catalog.make_config("https://example.test", Auth.fixed("test-token"))
+  server = TestServer(
+    respond: |_, _| Response(status: 204, headers: [], body: Bytes.empty()),
+    sent: [],
+  )
+  (_, after) = State.run(server, || with TestHttp, CatalogClient(config:) {
+    client <- Catalog
+    client.write(WriteInput(extra: None))
+    client.ping()
+    client.write(WriteInput(extra: None))
+    rejected = {
+      client.write(WriteInput(extra: Some(Map.from_list([("ORIZATION", "other")]))))
+      False
+    } escape {
+      SmithyEmelaRuntime.ClientError("Write", SmithyEmelaRuntime.Auth) -> True
+    }
+    assert(rejected)
+  })
+  after.sent match {
+    [first, second, third] -> {
+      assert(first.headers == [("Authorization", "Bearer test-token")])
+      assert(second.headers == [])
+      assert(third.headers == first.headers)
+    }
+    _ -> assert(False)
+  }
+}

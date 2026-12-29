@@ -23,6 +23,7 @@ fn sample() {
   UpdateInput(
     key: "a/b c", tags: Some(["a+b", "b c"]),
     extra: Some(Map.from_list([("z", "/"), ("tag", "skip"), ("fixed", "skip"), ("a", "1")])),
+    dates: Some([Instant.from_unix_milliseconds(Int64.from_int(0))]),
     labels: Some(["a,b", "c"]), metadata: Some(Map.from_list([("id", "one")])), item:,
   )
 }
@@ -36,6 +37,7 @@ fn run_update(input: UpdateInput, status: Int, text: String, headers: List[(Stri
       result = service.update(input)
       item = result.item
       assert(result.status == Some(201))
+      assert(result.dates == input.dates)
       assert(result.labels == Some(["one", "two,three"]))
       assert(result.metadata == Some(Map.from_list([("id", "ok")])))
       assert(item.title.value == "done")
@@ -71,7 +73,7 @@ fn bindings() {
   text = """
     {"item":{"display":"done","entries":[null,"y"],"details":null,"state":"later","choice":{"other":"kept"},"created":1.25,"data":"AQI=","price":"Infinity","options":{"zero":null},"serial":9007199254740993}}
     """
-  (result, server) = run_update(sample(), 201, text, [("X-Labels", "one, \"two,three\""), ("x-meta-id", "ok")])
+  (result, server) = run_update(sample(), 201, text, [("X-Dates", "Thu, 01 Jan 1970 00:00:00 GMT"), ("X-Labels", "one, \"two,three\""), ("x-meta-id", "ok")])
   assert(result == "ok")
   expected = """
     {"item":{"display":"new","state":"on","priority":10,"choice":{"empty":{}},"count":7,"tiny":-128,"shortValue":32767,"created":1.25,"data":"AQI=","entries":[null,"x"],"options":{"zero":null},"details":null}}
@@ -79,7 +81,7 @@ fn bindings() {
   server.sent match {
     [req] -> {
       assert(req.url == "https://example.test/api/items/a/b%20c?fixed=yes&tag=a%2Bb&tag=b%20c&a=1&z=%2F")
-      assert(req.headers == [("Content-Type", "application/json"), ("x-labels", "\"a,b\", c"), ("x-meta-id", "one")])
+      assert(req.headers == [("Content-Type", "application/json"), ("x-dates", "Thu, 01 Jan 1970 00:00:00 GMT"), ("x-labels", "\"a,b\", c"), ("x-meta-id", "one")])
       assert(Json.parse(Bytes.decode_utf8(req.body).or("")) == Json.parse(expected))
     }
     _ -> assert(False)

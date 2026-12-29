@@ -48,8 +48,8 @@ MUnit の `EmelaPluginSuite` でサービス検出のテストを残す。各入
 
 - 汎用 HTTP ライブラリは Smithy と AWS への依存なしでビルドする。ローカルのエコーサーバーにバイト列 `00 FF 80` を送り、受信結果との完全一致を検証する。SDK 側でも CBOR と blob の本文が UTF-8 変換を経ずに届くことを検証する。
 - 7 プロトコルそれぞれで、生成したクライアントの送信内容、正常応答、モデルエラーを検証する。以下の GetUser は restJson1 の例。
-- AWS ランタイムを依存に含めない自作 API のクライアントをコンパイルする。AWS 向けには ClientConfig にテスト用 Provider を渡し、実際の認証情報を使わず署名処理との接続を検証する。
-- AWS の自動探索は環境変数、共有プロファイル、ECS、EC2 の取得元をそれぞれテスト用の値や応答に置き換えて検証する。
+- AWS ランタイムを依存に含めない自作 API のクライアントをコンパイルする。別途 [AWS ランタイム](aws-emela-runtime.md) の実装後に、AWS 向けには ClientConfig にテスト用 Provider を渡し、実際の認証情報を使わず署名処理との接続を検証する。
+- AWS ランタイム側で、自動探索は環境変数、共有プロファイル、ECS、EC2 の取得元をそれぞれテスト用の値や応答に置き換えて検証する。
 
 ### 境界条件
 
@@ -68,7 +68,7 @@ MUnit の `EmelaPluginSuite` でサービス検出のテストを残す。各入
 ## 生成結果の確認
 
 `sbt test` で `MockManifest` の出力を `target/generated` に保存する。
-下の手順では `smithy-emela-runtime`  v0.1.0と、HTTP の場合だけ `http-client-emela` v0.1.0 を使う。
+下の手順では `smithy-emela-runtime` v0.1.0 と、HTTP の場合だけ `http-client-emela` v0.1.0 を使う。
 HTTP ライブラリの Node.js 実装が外部関数を使うため、テスト用 Pome ではこの依存に限って外部関数を許可する。
 
 ```sh
@@ -89,3 +89,6 @@ REST XML と AWS Query、EC2 Query は XML の包絡とエラー、RPC v2 CBOR �
 `store` では名前空間、属性、平坦化したリスト、CBOR の時刻タグを検査する。
 最後に Node.js のローカルサーバーで生成 SDK から送った blob と CBOR のバイト列を比較する。
 XML と CBOR の処理上限は本文 16 MiB、深さ 128 に固定している。
+
+`bearer` は設定作成時のトークン検証、認証が不要な操作、認証ヘッダーの重複、設定の再利用を確認する。
+`docs/examples/users/verify.sh` では同名のサービスと型を持つ SDK を同じアプリから呼び分け、再帰参照や名前の衝突を含む生成契約も型検査する。

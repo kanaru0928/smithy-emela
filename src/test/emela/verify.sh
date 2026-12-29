@@ -13,8 +13,8 @@ verify_protocol() {
   mkdir -p "$project/src" "$project/test"
   cp target/generated/"$mode"/*.emel "$project/src/"
   printf 'import %s\nfn main() {}\n' "$module" > "$project/src/main.emel"
-  if [ "$mode" = catalog ]; then
-    cp "$fixtures/catalog_test.emel" "$project/test/"
+  if [ "$template" = - ]; then
+    cp "$fixtures/${mode}_test.emel" "$project/test/"
   else
     cat "$fixtures/get_user.emel.in" "$fixtures/$template.emel.in" |
       sed "s/ServiceModule/$module/g; s/Style/$version/g" > "$project/test/protocol.emel"
@@ -34,6 +34,7 @@ verify_protocol() {
 }
 
 verify_protocol catalog Catalog - -
+verify_protocol bearer Catalog - -
 verify_protocol json_ten JsonTen aws_json 1.0
 verify_protocol json_eleven JsonEleven aws_json 1.1
 verify_protocol rest_xml_users RestXmlUsers xml rest

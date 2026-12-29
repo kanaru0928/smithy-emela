@@ -77,9 +77,14 @@ private[emela] object SmithyToIR:
     if ops.isEmpty then problems.add(id, "add an operation, Emela effects cannot be empty")
     val operations = ops.map { op =>
       val errors = op.getErrors(service).asScala.toVector.distinct.sortBy(_.toString)
+      val auth = ServiceIndex.of(model).getEffectiveAuthSchemes(service, op).keySet.asScala.toSet
+      val bearer = auth == Set(HttpBearerAuthTrait.ID)
+      if protocol.isDefined && auth.nonEmpty && !bearer then
+        val ids = auth.toVector.map(_.toString).sorted.mkString(", ")
+        problems.add(op.getId, s"unsupported authentication $ids, configure a compatible runtime")
       Operation(op.getId, Names.value(service.getContextualName(op)), op.getInputShape,
-        op.getOutputShape, errors,
-        protocol.flatMap(HttpOperation.resolve(model, service, op, errors, _, problems)))
+        op.getOutputShape, errors, bearer,
+        protocol.flatMap(HttpOperation.resolve(model, op, errors, _, problems)))
     }
 
     def xml(s: Shape): XmlInfo = XmlInfo(
