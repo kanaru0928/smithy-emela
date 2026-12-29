@@ -20,6 +20,8 @@ private[emela] final class WireCodec(unit: CompilationUnit, ref: String => Strin
   import WireCodec.*
   val functions = mutable.LinkedHashMap.empty[String, String]
   val protocol = unit.protocol.get.split("#").last
+  val xml = Set("restXml", "awsQuery", "ec2Query")(protocol)
+  val cbor = protocol == "rpcv2Cbor"
   val restJson = protocol == "restJson1"
   def key(f: Field): String = if restJson then f.wireName else f.id.getMember.get
   def data(id: ShapeId): String = ref(unit.byId(id).name)
@@ -31,7 +33,7 @@ private[emela] final class WireCodec(unit: CompilationUnit, ref: String => Strin
     case _ => v
 
   private def format(f: Field, context: String) =
-    f.timestamp.getOrElse(context) match
+    f.timestamp.getOrElse(if xml && context == "epoch-seconds" then "date-time" else context) match
       case "http-date" => "HttpDate"
       case "epoch-seconds" => "EpochSeconds"
       case _ => "DateTime"
@@ -56,6 +58,10 @@ private[emela] final class WireCodec(unit: CompilationUnit, ref: String => Strin
       case BOOLEAN => s"Dynamic.Bool($v)"
       case BYTE | SHORT | INTEGER => s"Dynamic.Number(Number.from_int(${checked(t, v)}))"
       case LONG => s"Dynamic.Number(Number.from_int64($v))"
+      case FLOAT if cbor => s"cbor_leaf(CborEmela.Single($v))"
+      case DOUBLE if cbor => s"cbor_leaf(CborEmela.Double($v))"
+      case BLOB if cbor => s"cbor_leaf(CborEmela.Binary($v))"
+      case TIMESTAMP if cbor => s"cbor_leaf(RpcV2Cbor.timestamp($v))"
       case FLOAT | DOUBLE => s"Scalar.encode_float($v)"
       case DOCUMENT => v
       case BLOB => if context == "payload" then s"Dynamic.Binary($v)" else s"Dynamic.Text(Bytes.to_base64($v))"
@@ -79,6 +85,9 @@ private[emela] final class WireCodec(unit: CompilationUnit, ref: String => Strin
       case BOOLEAN => s"Dynamic.bool($value)"
       case BYTE | SHORT | INTEGER => checked(t, s"Dynamic.int($value)")
       case LONG => s"Dynamic.int64($value)"
+      case FLOAT | DOUBLE if cbor => s"cbor_float($value)"
+      case BLOB if cbor => s"cbor_blob($value)"
+      case TIMESTAMP if cbor => s"RpcV2Cbor.read_timestamp(cbor_value($value))"
       case FLOAT | DOUBLE => s"Scalar.decode_float($value)"
       case DOCUMENT => value
       case BLOB =>
@@ -140,7 +149,9 @@ private[emela] final class WireCodec(unit: CompilationUnit, ref: String => Strin
       else s"($k, item) -> $tag(${decode(f, "item")})"
     }
     val unknown = variant(t, t.unknown)
-    val other = if writing then s"$unknown(tag, item) -> Dynamic.object([(tag, item)])"
+    val other = if writing && cbor then s"$unknown(tag, item) -> Dynamic.object([(tag, cbor_read(cbor_value(item)))])"
+      else if cbor then s"(tag, item) -> $unknown(tag, cbor_leaf(cbor_write(item)))"
+      else if writing then s"$unknown(tag, item) -> Dynamic.object([(tag, item)])"
       else s"(tag, item) -> $unknown(tag, item)"
     val selector = if writing then "value" else "wire_variant(value)"
     (arms :+ other).mkString(s"$selector match {\n    ", "\n    ", "\n  }")
@@ -151,6 +162,7 @@ private[emela] final class WireCodec(unit: CompilationUnit, ref: String => Strin
       val target = unit.byId(id)
       target.kind match
         case LIST | MAP => mayFail(element(target).target)
+        case FLOAT | DOUBLE | BLOB if cbor => true
         case BYTE | SHORT | TIMESTAMP | STRUCTURE | UNION => true
         case _ => false
 
@@ -165,7 +177,7 @@ private[emela] final class WireCodec(unit: CompilationUnit, ref: String => Strin
         case _ if writing => entries(t.fields, "value")
         case _ => construct(t, t.fields.map(f => member(f, s"wire_key(value, ${literal(key(f))})")))
       val (from, to) = if writing then (data(t.id), "Dynamic.Dynamic") else ("Dynamic.Dynamic", data(t.id))
-      val expression = if writing && (t.kind == ENUM || t.kind == INT_ENUM || !t.fields.exists(f => mayFail(f.target))) then body
+      val expression = if writing && !(cbor && t.kind == UNION) && (t.kind == ENUM || t.kind == INT_ENUM || !t.fields.exists(f => mayFail(f.target))) then body
         else s"{ $body } escape { _ -> fail InvalidWire }"
       functions(name) = s"""fn $name(value: $from) -> $to fails InvalidWire {
                            |  $expression

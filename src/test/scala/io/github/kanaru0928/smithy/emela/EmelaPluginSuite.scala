@@ -327,3 +327,42 @@ class EmelaPluginSuite extends munit.FunSuite:
       assert(!source.contains("/users/"))
       save(files, module)
   }
+
+  test("XML, Query and CBOR use protocol-specific envelopes and dependencies") {
+    val model = Model.assembler().addImport(example.resolve("http.smithy")).assemble().unwrap()
+    for (protocol, module) <- Seq(
+        "aws.protocols#restXml" -> "rest_xml_users",
+        "aws.protocols#awsQuery" -> "aws_query_users",
+        "aws.protocols#ec2Query" -> "ec2_query_users",
+        "smithy.protocols#rpcv2Cbor" -> "cbor_users"
+    ) do
+      val config = s"""{"service":"example.users#UserService","module":"$module","protocol":"$protocol"}"""
+      val files = generate(model, config)
+      assertEquals(files.keySet, Set(s"$module.emel", s"${module}_types.emel"))
+      assertEquals(files, generate(model, config))
+      val source = files(s"$module.emel")
+      assertEquals(source.contains("import CborEmela"), protocol.endsWith("Cbor"))
+      assertEquals(source.contains("import XmlEmela"), !protocol.endsWith("Cbor"))
+      save(files, module)
+  }
+
+  test("binary RPC and XML bodies have independent fixtures") {
+    val model = assemble("""namespace example
+      |service Store { version: "2026-01-01", operations: [Send] }
+      |@http(method: "POST", uri: "/send")
+      |operation Send { input: Packet, output: Packet }
+      |@xmlName("Root") @xmlNamespace(uri: "urn:packet")
+      |structure Packet {
+      |  @required @xmlAttribute key: String
+      |  @required data: Blob
+      |  @required created: Timestamp
+      |  @required @xmlFlattened @xmlName("Tag") tags: Tags
+      |}
+      |list Tags { member: String }
+      |""".stripMargin)
+    for (protocol, module) <- Seq("smithy.protocols#rpcv2Cbor" -> "binary_store",
+        "aws.protocols#restXml" -> "xml_store") do
+      val files = generate(model, s"""{"service":"example#Store","module":"$module","protocol":"$protocol"}""")
+      assert(files(s"$module.emel").contains("fn request_send("))
+      save(files, module)
+  }

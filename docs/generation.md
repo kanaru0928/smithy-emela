@@ -1,7 +1,7 @@
 # モデルから Emela ソースへの変換
 
 [設計の概要](design.md) の `GetUser` を基準に、生成処理の入出力とテストで観測する振る舞いを定義する。
-クライアント生成のうち、現在は [JSON プロトコル](http.md#現在の対応範囲) に対応する。
+クライアント生成のうち、現在は [7 プロトコル](generation.md#生成対象と設定) に対応する。
 
 ## プラグインの境界
 
@@ -39,7 +39,7 @@
 | 複数宣言 | protocol 指定を必須とし、宣言済みの対応プロトコル を選択したときだけクライアントを生成 |
 | 未対応プロトコルのみ、未知の指定、宣言との不一致 | service ID と対象プロトコルを示して停止。契約だけの生成に切り替えない |
 
-完成条件に含めるプロトコルは `aws.protocols#restJson1`、`aws.protocols#restXml`、`aws.protocols#awsJson1_0`、`aws.protocols#awsJson1_1`、`aws.protocols#awsQuery`、`aws.protocols#ec2Query`、`smithy.protocols#rpcv2Cbor`。REST の URI とメソッドの規則を RPC に適用しない。
+生成できるプロトコルは `aws.protocols#restJson1`、`aws.protocols#restXml`、`aws.protocols#awsJson1_0`、`aws.protocols#awsJson1_1`、`aws.protocols#awsQuery`、`aws.protocols#ec2Query`、`smithy.protocols#rpcv2Cbor`。REST の URI とメソッドの規則を RPC に適用しない。
 
 プロトコル宣言は組み立て済みモデル上の protocolDefinition trait を持つ trait から取得する。モデルで参照される外部 trait の定義は Smithy Build 側で解決しておく。明示指定はプロトコル宣言のない既存モデルに通信形式を指定する手段で、モデル自体を書き換えない。
 

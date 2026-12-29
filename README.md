@@ -2,11 +2,12 @@
 
 Smithy モデルから Emela のソースコードを生成するための Smithy Build プラグインです。
 指定したサービスの型、エラー、操作を表す `effect` を生成します。
-`restJson1`、`awsJson1_0`、`awsJson1_1` の [HTTP クライアント](docs/http.md) も生成できます。
+REST JSON、REST XML、AWS JSON 1.0・1.1、AWS Query、EC2 Query、RPC v2 CBOR の [HTTP クライアント](docs/http.md) も生成できます。
 未対応のプロトコルやバインディングを検出すると、ファイルを書き込まずに診断を返します。
 
 生成した契約は [smithy-emela-runtime](https://github.com/kanaru0928/smithy-emela-runtime) の共通エラー `ClientError` を使います。
 HTTP クライアントには [http-client-emela](https://github.com/kanaru0928/http-client-emela) も必要です。
+XML と Query には `xml-emela` v0.2.1、RPC v2 CBOR には `cbor-emela` v0.1.0 を直接依存に追加します。
 公開版のランタイムを使った[検証手順](docs/verification.md#生成結果の確認)を用意しています。
 
 ## 開発

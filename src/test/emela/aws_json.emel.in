@@ -7,7 +7,7 @@ fn aws_json() {
   server.sent match {
     [req] -> {
       assert(req.method == Request.Post && req.url == "https://example.test/api/")
-      assert(req.headers == [("Content-Type", "application/x-amz-json-Version"), ("X-Amz-Target", "UserService.GetUser")])
+      assert(req.headers == [("Content-Type", "application/x-amz-json-Style"), ("X-Amz-Target", "UserService.GetUser")])
       assert(req.body == Bytes.encode_utf8("{\"id\":\"a+b\"}"))
     }
     _ -> assert(False)

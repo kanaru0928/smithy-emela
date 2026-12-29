@@ -6,16 +6,28 @@ import software.amazon.smithy.model.shapes.{ShapeId, ShapeType}
 
 private[emela] object HttpClient:
   def imports(unit: CompilationUnit): Vector[String] =
-    Vector("Client", "SmithyEmelaRuntime.Http", "SmithyEmelaRuntime.Protocol.RestJson1",
+    val extra = unit.protocol.get.split("#").last match
+      case "rpcv2Cbor" => Vector("CborEmela", "SmithyEmelaRuntime.Protocol.RpcV2Cbor")
+      case "restXml" => Vector("XmlEmela", "SmithyEmelaRuntime.Protocol.RestXml")
+      case "awsQuery" | "ec2Query" =>
+        Vector("XmlEmela", "SmithyEmelaRuntime.Protocol.RestXml", "SmithyEmelaRuntime.Protocol.Query")
+      case "restJson1" => Vector("SmithyEmelaRuntime.Protocol.RestJson1")
+      case _ => Vector("SmithyEmelaRuntime.Protocol.RestJson1", "SmithyEmelaRuntime.Protocol.AwsJson")
+    (extra ++ Vector("Client", "SmithyEmelaRuntime.Http",
       "SmithyEmelaRuntime.Scalar", "Std.Bytes", "Std.Dynamic", "Std.Dynamic.Number",
-      "Std.Http.Request", "Std.Map", "Std.Json").map("import " + _) ++
-      Option.when(unit.protocol.exists(_.contains("#awsJson")))("import SmithyEmelaRuntime.Protocol.AwsJson")
+      "Std.Http.Request", "Std.Map", "Std.Json")).map("import " + _)
 
 private[emela] final class HttpClient(unit: CompilationUnit, ref: String => String, runtime: String):
   import WireCodec.*
   private val wire = WireCodec(unit, ref)
   import wire.*
   private val awsJson = protocol.startsWith("awsJson")
+
+  private val query = protocol.endsWith("Query")
+  private val ec2 = protocol == "ec2Query"
+  private val style = if ec2 then "Query.Ec2" else "Query.Aws"
+  private val schema = XmlSchema(unit)
+  private val compat = unit.queryCompatible.toString.capitalize
 
   private def field(b: Binding): Field =
     unit.byId(b.member.withoutMember).fields.find(_.id == b.member).get
@@ -63,8 +75,11 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
         val (bytes, media) = unit.byId(f.target).kind match
           case ShapeType.BLOB => ("Dynamic.bytes(v)", "application/octet-stream")
           case ShapeType.STRING | ShapeType.ENUM => ("Bytes.encode_utf8(Dynamic.string(v))", "text/plain")
+          case _ if xml => (s"xml_body(${schema.root(f.target)}, v, ${schema.shape(f.target)}())", "application/xml")
           case _ => ("RestJson1.encode_document(v)", "application/json")
         s"""Option.or(Option.map(${input(f, "payload")}, |v| ($bytes, Some("$media"))), (Bytes.empty(), None))"""
+      case None if docs.nonEmpty && xml =>
+        s"""(xml_body(${schema.root(op.input)}, ${entries(docs, "input")}, ${schema.shape(op.input)}()), Some("application/xml"))"""
       case None if docs.nonEmpty =>
         s"""(RestJson1.encode_document(${entries(docs, "input")}), Some("application/json"))"""
       case None => "(Bytes.empty(), None)"
@@ -75,10 +90,23 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
 
   private def request(op: Operation): String =
     val args = if op.input == Primitive.unit then "" else s", input: ${data(op.input)}"
-    val body = if awsJson then
+    val hasInput = op.input != Primitive.unit
+    def inputDoc = s"${codec(unit.byId(op.input), true)}(input)"
+    val body = if query then
+      val pairs = if !hasInput then "[]" else
+        s"""query_pairs("", $inputDoc, ${schema.shape(op.input, ec2)}(), False, ${ec2.toString.capitalize})"""
+      s"""body = Query.encode_form("${op.id.getName}", ${literal(unit.version)}, $pairs)
+         |  headers = [("Content-Type", "application/x-www-form-urlencoded")]
+         |  Client.Request(method: Request.Post, url: Http.join_endpoint(endpoint, "/"), headers:, body:)""".stripMargin
+    else if cbor then
+      val bytes = if hasInput then s"cbor_bytes(cbor_write($inputDoc))" else "Bytes.empty()"
+      s"""path = RpcV2Cbor.path("${unit.service.getName}", "${op.id.getName}")
+         |  headers = RpcV2Cbor.headers(${hasInput.toString.capitalize}, $compat)
+         |  Client.Request(method: Request.Post, url: Http.join_endpoint(endpoint, path), headers:, body: $bytes)""".stripMargin
+    else if awsJson then
       val version = if protocol.endsWith("_0") then "Json10" else "Json11"
       val doc = if op.input == Primitive.unit then "Dynamic.object([])" else s"${codec(unit.byId(op.input), true)}(input)"
-      s"""headers = AwsJson.headers(AwsJson.$version, "${unit.service.getName}", "${op.id.getName}", False)
+      s"""headers = AwsJson.headers(AwsJson.$version, "${unit.service.getName}", "${op.id.getName}", $compat)
          |  Client.Request(method: Request.Post, url: Http.join_endpoint(endpoint, "/"), headers:, body: RestJson1.encode_document($doc))""".stripMargin
     else restRequest(op, op.http.get)
     s"""fn request_${op.name}(endpoint: String$args) {
@@ -104,7 +132,18 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
     val t = unit.byId(id)
     val bindings = op.http.toVector.flatMap(h => if error then h.errors(id) else h.response)
     val needsDoc = awsJson || bindings.exists(_.location == DOCUMENT)
-    val document = if error then "Option.or_fail(document, InvalidWire)" else "RestJson1.parse_document(response.body)"
+    def documentFor(target: ShapeId): String =
+      val errorDoc = "Option.or_fail(document, InvalidWire)"
+      if cbor then
+        val value = if error then errorDoc else "cbor_parse(response.body)"
+        s"cbor_read($value)"
+      else if xml then
+        val root = if error then errorDoc
+          else if query then s"""Query.result($style, "${op.id.getName}", xml_parse(response.body))"""
+          else "xml_parse(response.body)"
+        s"xml_read($root, ${schema.shape(target)}())"
+      else if error then errorDoc else "RestJson1.parse_document(response.body)"
+    def document = documentFor(id)
     if t.fields.isEmpty then return construct(t, Vector.empty)
     if awsJson || bindings.forall(_.location == DOCUMENT) then return s"${codec(t, false)}($document)"
     val args = bindings.map { b =>
@@ -118,7 +157,7 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
           val raw = unit.byId(f.target).kind match
             case ShapeType.BLOB => "Dynamic.Binary(response.body)"
             case ShapeType.STRING | ShapeType.ENUM => "Dynamic.Text(Option.or_fail(Bytes.decode_utf8(response.body), InvalidWire))"
-            case _ => document
+            case _ => documentFor(f.target)
           member(f, s"Some($raw)", "payload")
         case _ => throw SmithyBuildException(s"${b.member}: unexpected response binding ${b.location}")
     }
@@ -134,10 +173,14 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
     val success = if op.output == Primitive.unit then "resume(())" else
       s"""output = ${response(op, op.output, false)} escape { _ -> $decode }
          |      resume(output)""".stripMargin
-    val counts = op.errors.groupMapReduce(_.getName)(_ => 1)(_ + _)
-    val cases = op.errors.filter(id => counts(id.getName) == 1).map { id =>
+    def errorName(id: ShapeId) =
+      if cbor then id.toString
+      else if protocol == "awsQuery" then unit.byId(id).queryError.getOrElse(id.getName)
+      else id.getName
+    val counts = op.errors.groupMapReduce(errorName)(_ => 1)(_ + _)
+    val cases = op.errors.filter(id => counts(errorName(id)) == 1).map { id =>
       val result = response(op, id, true)
-      s"""        Some("${id.getName}") -> {
+      s"""        Some(${literal(errorName(id))}) -> {
          |          modeled = $result escape { _ -> $decode }
          |          fail modeled
          |        }
@@ -147,16 +190,35 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
       s"""code match {
          |$cases        _ -> $unknown
          |      }""".stripMargin
+    val ok = if cbor then "response.status == 200" else "response.status >= 200 && response.status < 300"
+    val check = if !cbor then "" else
+      s"""RpcV2Cbor.check_protocol(List.head(Client.header_values(response, "smithy-protocol"))) escape {
+         |      _ -> {
+         |        if response.status == 200 { $decode }
+         |        ${failure("UnknownServiceError(status: response.status, code: None)")}
+         |      }
+         |    }
+         |    """.stripMargin
+    val identify = if cbor then
+      """document = Some(cbor_parse(response.body)) escape { _ -> None }
+        |      code = Option.and_then(document, RpcV2Cbor.error_id)""".stripMargin
+    else if xml then
+      val element = if query then s"Query.error_element($style, xml_parse(response.body))"
+        else s"RestXml.error_element(xml_parse(response.body), ${unit.noWrapping.toString.capitalize})"
+      s"""document = $element escape { _ -> None }
+         |      code = Option.and_then(document, RestXml.error_code)""".stripMargin
+    else
+      """header = List.head(Client.header_values(response, "x-amzn-errortype"))
+        |      document = Some(RestJson1.parse_document(response.body)) escape { _ -> None }
+        |      code = RestJson1.error_code(header, document)""".stripMargin
     s"""  suspend fn ${op.name}($params) {
        |    request = request_${op.name}(self.config.endpoint$inputArg) escape { _ -> ${failure("Input")} }
        |    client <- Client.Http
        |    response = client.send(request) escape { _ -> ${failure("Transport")} }
-       |    if response.status >= 200 && response.status < 300 {
+       |    ${check}if $ok {
        |      $success
        |    } else {
-       |      header = List.head(Client.header_values(response, "x-amzn-errortype"))
-       |      document = Some(RestJson1.parse_document(response.body)) escape { _ -> None }
-       |      code = RestJson1.error_code(header, document)
+       |      $identify
        |      $error
        |    }
        |  }""".stripMargin
@@ -173,4 +235,6 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
          |
          |${methods.mkString("\n\n")}
          |}""".stripMargin
-    "\n" + (Vector(resource("wire")) ++ functions.values ++ requests :+ handler).mkString("\n\n") + "\n"
+    val helpers = Vector("wire") ++ Option.when(xml)("xml") ++ Option.when(query)("query") ++ Option.when(cbor)("cbor")
+    val sections = helpers.map(resource) ++ schema.definitions.values ++ functions.values ++ requests
+    "\n" + (sections :+ handler).mkString("\n\n") + "\n"
