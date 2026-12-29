@@ -1,5 +1,6 @@
 import UserService.{UserService}
-import UserServiceTypes.{User, GetUserInput, GetUserOutput, UserNotFound, ClientError}
+import SmithyEmelaRuntime.{ClientError}
+import UserServiceTypes.{User, GetUserInput, GetUserOutput, UserNotFound}
 
 pub fn get_user_name(id: String) -> String
   fails UserNotFound | ClientError

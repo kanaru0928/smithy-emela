@@ -4,7 +4,9 @@ Smithy のサービス契約を Emela の `effect` として公開する。ア�
 
 完成条件は、通信仕様を含む Smithy モデルから Emela アプリケーションが呼び出せる HTTP クライアントを生成できること。生成した型・effect・handler を使い、リクエスト送信、応答の復号、エラー変換まで検証する。サーバーとモックの自動生成は対象外とする。
 
-対象は Smithy Build 1.75.1 と Emela 0.29.2。現状のプラグインは検出と実行のみ対応しており、以下は生成予定のコードと利用例を示す。
+対象は Smithy Build 1.75.1 と Emela 0.29.2。
+現在のプラグインは型とサービス契約の生成に対応している。
+HTTP クライアントは [restJson1 の一部](http.md#現在の対応範囲) に対応している。
 
 | 実装時に確認すること | 参照先 |
 | --- | --- |
@@ -23,7 +25,7 @@ Smithy のサービス契約を Emela の `effect` として公開する。ア�
 | `smithy-emela` | Smithy Build プラグイン（JAR） | Scala のジェネレーター、生成仕様、検証用モデルとテスト |
 | `smithy-emela-runtime` | コア（Pome） | プロトコルの共通処理、認証情報を取得する Provider の契約。HTTP の送受信は汎用ライブラリに委譲する |
 | `aws-emela-runtime` | AWS ランタイム（Pome） | AWS の認証情報の自動探索、エンドポイント解決、リクエスト署名。コアに依存する |
-| 汎用 HTTP ライブラリ（名称未定） | 独立した Pome | HTTP のリクエストと応答、バイト列の送受信、実行環境ごとの通信実装。Smithy と AWS には依存しない |
+| `http-client-emela` | 独立した Pome | HTTP のリクエストと応答、バイト列の送受信、実行環境ごとの通信実装。Smithy と AWS には依存しない |
 
 サービス固有の型、操作、設定、ランタイムを呼び出すコードはプラグインが生成し、利用側のプロジェクトでコンパイルする。生成した SDK の実行時に Scala やプラグインの JAR は不要。
 
@@ -116,7 +118,7 @@ structure UserNotFound {
 
 ### 生成する型とサービス契約
 
-`user_service_types.emel` では、省略可能な `email` を `Option[String]` にする。例では通信やデコードの失敗を表すために、SDK ごとの型モジュールに `ClientError` を生成する。
+`user_service_types.emel` では、省略可能な `email` を `Option[String]` にする。例では通信やデコードの失敗を表すために、`SmithyEmelaRuntime` の共通エラー `ClientError` を使う。
 
 ```emel
 pub type User(id: String, name: String, email: Option[String])
@@ -124,13 +126,13 @@ pub type GetUserInput(id: String)
 pub type GetUserOutput(user: User)
 
 pub error UserNotFound(message: String)
-pub error ClientError(message: String)
 ```
 
 `user_service.emel` は、呼び出し側が必要とする操作とエラーを公開する。
 
 ```emel
-import UserServiceTypes.{GetUserInput, GetUserOutput, UserNotFound, ClientError}
+import SmithyEmelaRuntime.{ClientError}
+import UserServiceTypes.{GetUserInput, GetUserOutput, UserNotFound}
 
 pub effect UserService {
   suspend fn get_user(input: GetUserInput) -> GetUserOutput
@@ -142,7 +144,8 @@ pub effect UserService {
 
 ```emel
 import UserService.{UserService}
-import UserServiceTypes.{GetUserInput, UserNotFound, ClientError}
+import SmithyEmelaRuntime.{ClientError}
+import UserServiceTypes.{GetUserInput, UserNotFound}
 
 pub fn get_user_name(id: String) -> String
   fails UserNotFound | ClientError
@@ -155,11 +158,12 @@ pub fn get_user_name(id: String) -> String
 
 ### 本番とテストでの切り替え
 
-本番では、通信仕様に基づく `UserServiceClient` がリクエストの構築、送受信、デコード、エラー変換を担う。以下では汎用 HTTP ライブラリの JS 向け handler を仮に `FetchTransport` と呼ぶ。
+本番では、通信仕様に基づく `UserServiceClient` がリクエストの構築、送受信、デコード、エラー変換を担う。
+以下では `Client.Node` の `SystemHttp` を使う。
 
 ```emel
 config = UserServiceClientConfig(endpoint: "https://example.test/api")
-with FetchTransport, UserServiceClient(config: config) {
+with SystemHttp(max_request: 0, max_response: 1048576), UserServiceClient(config: config) {
   get_user_name("123")
 }
 ```

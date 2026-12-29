@@ -1,7 +1,11 @@
 package io.github.kanaru0928.smithy.emela
 
-import software.amazon.smithy.build.{MockManifest, PluginContext, SmithyBuildPlugin}
+import java.nio.file.{Files, Path}
+import scala.jdk.CollectionConverters.*
+import software.amazon.smithy.build.{MockManifest, PluginContext, SmithyBuildException, SmithyBuildPlugin}
 import software.amazon.smithy.model.Model
+import software.amazon.smithy.model.node.Node
+import software.amazon.smithy.model.shapes.ShapeId
 
 class EmelaPluginSuite extends munit.FunSuite:
   test("Smithy discovers and runs emela without generating files") {
@@ -17,4 +21,288 @@ class EmelaPluginSuite extends munit.FunSuite:
 
     plugin.execute(context)
     assert(manifest.getFiles().isEmpty)
+  }
+
+  private val example = Path.of("docs/examples/users")
+  private val users = """{"service":"example.users#UserService"}"""
+  private val settings = """{"service":"example#Weather"}"""
+
+  private def assemble(sources: String*): Model =
+    val builder = Model.assembler()
+    sources.zipWithIndex.foreach { (source, i) =>
+      builder.addUnparsedModel(s"input$i.smithy", "$version: \"2\"\n" + source)
+    }
+    builder.assemble().unwrap()
+
+  private def execute(model: Model, config: String, manifest: MockManifest): Unit =
+    new EmelaPlugin().execute(PluginContext.builder().model(model)
+      .settings(Node.parse(config).expectObjectNode()).fileManifest(manifest).build())
+
+  private def generate(model: Model, config: String = settings): Map[String, String] =
+    val manifest = new MockManifest()
+    execute(model, config, manifest)
+    manifest.getFiles.asScala.map { file =>
+      manifest.getBaseDir.relativize(file).toString -> manifest.getFileString(file).orElseThrow()
+    }.toMap
+
+  private def rejected(model: Model, config: String, parts: String*): Unit =
+    val manifest = new MockManifest()
+    val error = intercept[SmithyBuildException](execute(model, config, manifest))
+    parts.foreach(p => assert(error.getMessage.contains(p), error.getMessage))
+    assert(manifest.getFiles.isEmpty)
+
+  private def save(files: Map[String, String], name: String): Unit =
+    val dir = Files.createDirectories(Path.of("target/generated", name))
+    files.foreach((path, body) => Files.writeString(dir.resolve(path), body))
+
+  test("the users contract has precisely two reproducible modules") {
+    val model = Model.assembler().addImport(example.resolve("users.smithy")).assemble().unwrap()
+    val files = generate(model, users)
+    assertEquals(generate(model, users), files)
+    assertEquals(files.keySet, Set("user_service.emel", "user_service_types.emel"))
+    assertEquals(files("user_service_types.emel"),
+      """pub type GetUserInput(id: String)
+        |pub type GetUserOutput(user: User)
+        |pub type User(id: String, name: String, email: Option[String])
+        |pub error UserNotFound(message: String)
+        |""".stripMargin)
+    assertEquals(files("user_service.emel"),
+      """import SmithyEmelaRuntime.{ClientError}
+        |import UserServiceTypes.{GetUserInput, GetUserOutput, UserNotFound}
+        |
+        |pub effect UserService {
+        |  suspend fn get_user(input: GetUserInput) -> GetUserOutput
+        |    fails UserNotFound | ClientError
+        |}
+        |""".stripMargin)
+    save(files, "contract")
+    val renamed = generate(model, """{"service":"example.users#UserService","module":"admin_users"}""")
+    save(renamed, "admin")
+    assertEquals(renamed.keySet, Set("admin_users.emel", "admin_users_types.emel"))
+    assertEquals(renamed("admin_users.emel"), files("user_service.emel").replace("UserServiceTypes", "AdminUsersTypes"))
+  }
+
+  private val service = """namespace example
+    |service Weather { version: "1", operations: [GetForecast] }
+    |operation GetForecast { input: Forecast }
+    |""".stripMargin
+
+  test("collection elements, defaults, clientOptional, enums, union and wrapper types") {
+    val model = assemble(service + """
+      |structure Forecast {
+      |    @required userId: UserId
+      |    @clientOptional @required type: String
+      |    count: Integer = 3
+      |    days: Days
+      |    values: Values
+      |    result: ForecastResult
+      |    status: Status
+      |    code: Code
+      |    data: Blob
+      |    when: Timestamp
+      |}
+      |string UserId
+      |@sparse list Days { member: String }
+      |@sparse map Values { key: UserId, value: Long }
+      |union ForecastResult { empty: Unit, child: Forecast }
+      |enum Status { UNKNOWN = "?"
+      |SUNNY = "sun"
+      |}
+      |intEnum Code { GOOD = 1
+      |}
+      |""".stripMargin)
+    val unit = SmithyToIR(model, Node.parse(settings).expectObjectNode())
+    assertEquals(unit.byId(ShapeId.from("example#Status")).fields.map(_.enumValue), Vector(Some("?"), Some("sun")))
+    assertEquals(unit.byId(ShapeId.from("example#Code")).fields.head.enumValue, Some(1))
+    val resolved = CollisionAvoidance(unit)
+    assertEquals(resolved.byId(ShapeId.from("example#Status")).unknown, "Unknown2")
+    val files = generate(model)
+    val types = files("weather_types.emel")
+    Seq("pub type UserId(value: String)", "user_id: UserId", "type_value: Option[String]",
+      "count: Int", "days: Option[List[Option[String]]]", "values: Option[Map[String, Option[Int64]]]",
+      "Empty\n  Child(Forecast)", "Unknown(String, Dynamic)", "Unknown2(String)", "Unknown(Int)",
+      "import Std.Bytes.{Bytes}", "import Std.Instant.{Instant}").foreach(s => assert(types.contains(s), types))
+    save(files, "data")
+  }
+
+  test("service rename keeps recursive references independent of registration order") {
+    val primary = """namespace example
+      |service Weather {
+      |    version: "1", operations: [Read]
+      |    rename: { "other#Status": "ForeignStatus" }
+      |}
+      |operation Read { output: Status }
+      |structure Status { other: other#Status, children: Children }
+      |list Children { member: Status }
+      |""".stripMargin
+    val other = "namespace other\nstructure Status { parent: example#Status }"
+    val files = generate(assemble(primary, other))
+    assertEquals(files, generate(assemble(other, primary)))
+    val types = files("weather_types.emel")
+    assert(types.contains("pub type Status(other: Option[ForeignStatus], children: Option[List[Status]])"))
+    assert(types.contains("pub type ForeignStatus(parent: Option[Status])"))
+    assert(!types.contains("import"))
+    save(files, "recursive")
+  }
+
+  test("resource operations and service errors are scoped and deduplicated") {
+    val model = assemble("""namespace example
+      |service Weather { version: "1", resources: [City], errors: [Missing] }
+      |resource City { operations: [Lookup] }
+      |service Alternate { version: "1", operations: [Lookup, Ping], errors: [Other] }
+      |operation Lookup { errors: [Missing] }
+      |operation Ping {}
+      |@error("client") structure Missing { message: String }
+      |@error("server") structure Other {}
+      |""".stripMargin)
+    val files = generate(model)
+    assert(files("weather.emel").contains("suspend fn lookup() -> ()\n    fails Missing | ClientError\n"))
+    assert(!files("weather.emel").contains("ping"))
+    assert(!files("weather_types.emel").contains("Other"))
+    val alt = generate(model, """{"service":"example#Alternate"}""")
+    save(alt, "alternate")
+    assert(alt("alternate.emel").contains("fails Missing | Other | ClientError"))
+  }
+
+  test("model ClientError remains distinct from the shared runtime error") {
+    val files = generate(assemble("""namespace example
+      |service Weather { version: "1", operations: [HTTPServer] }
+      |operation HTTPServer { input: ClientError }
+      |@input structure ClientError { @required id: String }
+      |""".stripMargin))
+    save(files, "collision")
+    assert(files("weather_types.emel").contains("pub type ClientError(id: Option[String])"))
+    assert(files("weather.emel").contains("http_server(input: WeatherTypes.ClientError) -> ()\n    fails ClientError"))
+  }
+
+  test("settings and name errors leave an empty manifest") {
+    val model = assemble(service + "structure Forecast { type: String, typeValue: String }")
+    rejected(model, settings, "example#Forecast$type", "example#Forecast$typeValue")
+    rejected(model, "{}", "service")
+    rejected(model, """{"service":"example#Forecast"}""", "service", "example#Forecast")
+    rejected(model, """{"service":"example#Other"}""", "service")
+    rejected(model, """{"service":"Weather","unknown":false}""", "service", "unknown")
+    for value <- Seq("null", "3", "\"\"", "\"../test\"", "\"std\"", "\"lib\"", "\"main\"", "\"a_b\"") do
+      rejected(model, s"""{"service":"example#Weather","module":$value}""", "module")
+    rejected(assemble(service + "structure Forecast { price: BigDecimal, size: BigInteger }"),
+      settings, "smithy.api#BigDecimal", "smithy.api#BigInteger")
+    rejected(assemble("""namespace example
+      |service Weather { version: "1" }
+      |""".stripMargin), settings, "example#Weather", "operation")
+  }
+
+  private val httpSettings = Node.parse(Files.readString(example.resolve("smithy-build.json")))
+    .expectObjectNode().expectObjectMember("plugins").expectObjectMember("emela")
+
+  test("HTTP bindings are resolved only with an explicit or declared protocol") {
+    val model = Model.assembler().addImport(example.resolve("http.smithy")).assemble().unwrap()
+    val unit = SmithyToIR(model, httpSettings)
+    val http = unit.operations.head.http.get
+    assertEquals((http.method, http.uri, http.code), ("GET", "/users/{id}", 200))
+    assertEquals(http.request.map(_.name), Vector("id"))
+    assertEquals(http.response.map(_.name), Vector("user"))
+    assertEquals(http.errors.values.head.map(_.name), Vector("message"))
+    val files = generate(model, Node.printJson(httpSettings))
+    assertEquals(files.keySet, Set("user_service.emel", "user_service_types.emel"))
+    val source = files("user_service.emel")
+    assert(source.contains("pub handler UserServiceClient"))
+    assert(source.contains("Http.encode_label(input.id, Http.Normal)"))
+    assert(source.contains("RestJson1.error_code"))
+    assertEquals(files, generate(model, Node.printJson(httpSettings)))
+    save(files, "http")
+    assert(!generate(model, users)("user_service.emel").contains("handler"))
+    val contract = Model.assembler().addImport(example.resolve("users.smithy")).assemble().unwrap()
+    rejected(contract, Node.printJson(httpSettings), "example.users#GetUser", "@http")
+  }
+
+  test("protocol conflicts are diagnosed without falling back to a contract") {
+    val model = assemble("""namespace example
+      |@aws.protocols#restJson1
+      |@aws.protocols#awsJson1_1
+      |service Weather { version: "1", operations: [Ping] }
+      |operation Ping {}
+      |""".stripMargin, """namespace aws.protocols
+      |@trait(selector: "service") @protocolDefinition structure restJson1 {}
+      |@trait(selector: "service") @protocolDefinition structure awsJson1_1 {}
+      |""".stripMargin)
+    rejected(model, settings, "example#Weather", "restJson1", "awsJson1_1")
+    rejected(model, """{"service":"example#Weather","protocol":"aws.protocols#restXml"}""", "restXml")
+    val rpc = """{"service":"example#Weather","protocol":"aws.protocols#awsJson1_1"}"""
+    assertEquals(SmithyToIR(model, Node.parse(rpc).expectObjectNode()).operations.head.http, None)
+  }
+
+  test("empty structures have constructors while empty errors are bare tags") {
+    val files = generate(assemble(service + "structure Forecast {}"))
+    assert(files("weather_types.emel").contains("pub type Forecast()\n"))
+  }
+
+  test("a single protocol declaration is selected and requires HTTP traits for REST") {
+    val protocol = """namespace aws.protocols
+      |@trait(selector: "service") @protocolDefinition structure restJson1 {}
+      |""".stripMargin
+    val model = assemble("""namespace example
+      |@aws.protocols#restJson1 service Weather { version: "1", operations: [Ping, Check] }
+      |operation Ping {}
+      |operation Check {}
+      |""".stripMargin, protocol)
+    rejected(model, settings, "example#Check", "example#Ping", "@http", "restJson1")
+  }
+
+  test("irreconcilable type names report both original shape IDs") {
+    val model = assemble(service + """
+      |structure Forecast { first: DailyReport, second: Daily_Report }
+      |structure DailyReport {}
+      |structure Daily_Report {}
+      |""".stripMargin)
+    rejected(model, settings, "example#DailyReport", "example#Daily_Report")
+  }
+
+  test("select operations before traversing shapes and preserve deterministic order") {
+    val model = assemble("""namespace example
+      |service Weather { version: "1", operations: [Ping, Check, Skip] }
+      |operation Ping {}
+      |operation Check {}
+      |operation Skip { output: Unsupported }
+      |structure Unsupported { amount: BigDecimal }
+      |operation Outside {}
+      |""".stripMargin)
+    def config(value: String) = s"""{"service":"example#Weather","operations":$value}"""
+    val files = generate(model, config("""["example#Ping","example#Check"]"""))
+    assertEquals(files, generate(model, config("""["example#Check","example#Ping"]""")))
+    val source = files("weather.emel")
+    assert(source.contains("fn check()") && source.contains("fn ping()") && !source.contains("skip"))
+    for value <- Seq("null", "[]", "[1]", "[null]", """"example#Ping"""", """["Ping"]""",
+        """["example#Outside"]""", """["example#Unsupported"]""", """["example#Ping","example#Ping"]""") do
+      rejected(model, config(value), "operations")
+  }
+
+  test("restJson1 selects operations before validating bindings and shares nested decoders") {
+    val model = assemble("""namespace example
+      |@aws.protocols#restJson1
+      |service Weather { version: "1", operations: [Ping, Read, Update, Skip] }
+      |@http(method: "DELETE", uri: "/ping", code: 204)
+      |operation Ping {}
+      |@readonly @http(method: "GET", uri: "/docs/{key+}?view=full")
+      |operation Read { input: Key, output: Report }
+      |@input structure Key { @required @httpLabel key: String }
+      |structure Report { @jsonName("wireName") title: String, next: Report }
+      |@http(method: "POST", uri: "/")
+      |operation Update { input: Payload }
+      |structure Payload { content: String }
+      |operation Skip {}
+      |""".stripMargin, """namespace aws.protocols
+      |@trait(selector: "service") @protocolDefinition structure restJson1 {}
+      |""".stripMargin)
+    val config = """{"service":"example#Weather","operations":["example#Read","example#Ping"]}"""
+    val files = generate(model, config)
+    val explicit = config.dropRight(1) + ""","protocol":"aws.protocols#restJson1"}"""
+    assertEquals(generate(model, explicit), files)
+    val source = files("weather.emel")
+    assert(source.contains("Http.Greedy") && source.contains("?view=full"))
+    assert(source.contains("resume(())") && source.contains("Request.Delete"))
+    assert(source.contains("Dynamic.optional(decode_report)") && source.contains("wireName"))
+    assertEquals(source.linesIterator.count(_.startsWith("fn decode_report(")), 1)
+    save(files, "weather")
+    rejected(model, """{"service":"example#Weather","operations":["example#Update"]}""",
+      "example#Payload$content", "DOCUMENT")
   }

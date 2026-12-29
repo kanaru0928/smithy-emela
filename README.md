@@ -1,6 +1,13 @@
 # smithy-emela
 
-Smithy モデルから Emela のソースコードを生成するための Smithy Build プラグインです。現在は `emela` という名前で検出・実行できる雛形です。コード生成は未実装で、実行してもファイルは出力されません。
+Smithy モデルから Emela のソースコードを生成するための Smithy Build プラグインです。
+指定したサービスの型、エラー、操作を表す `effect` を生成します。
+認証不要の `restJson1` では、文字列のパスラベルと JSON 応答を扱う [HTTP クライアント](docs/http.md) も生成できます。
+未対応のプロトコルやバインディングを検出すると、ファイルを書き込まずに診断を返します。
+
+生成した契約は [smithy-emela-runtime](https://github.com/kanaru0928/smithy-emela-runtime) の共通エラー `ClientError` を使います。
+HTTP クライアントには [http-client-emela](https://github.com/kanaru0928/http-client-emela) も必要です。
+公開版のランタイムを使った[検証手順](docs/verification.md#生成結果の確認)を用意しています。
 
 ## 開発
 
@@ -11,7 +18,9 @@ sbt test
 sbt package
 ```
 
-テストは Smithy のサービス検出機構から `emela` を取得し、空のモデルで実行します。パッケージにはプラグイン本体とサービス登録ファイルが含まれます。依存ライブラリは同梱されません。
+テストはプラグインの検出、モデルの変換、生成ファイルのパスと内容、失敗時の診断を検証します。
+パッケージにはプラグイン本体とサービス登録ファイルが含まれます。
+依存ライブラリは同梱されません。
 
 ## Smithy Build での設定
 
@@ -20,10 +29,17 @@ sbt package
 ```json
 {
   "version": "1.0",
+  "sources": ["docs/examples/users/users.smithy"],
   "plugins": {
-    "emela": {}
+    "emela": { "service": "example.users#UserService" }
   }
 }
 ```
+
+この例では `user_service.emel` と `user_service_types.emel` を出力します。
+両方を Emela プロジェクトの `src/` に配置してください。
+`operations` に完全な操作 ID の配列を指定すると、対象を絞り込めます。
+ファイル名の共通部分は `module` で変更できます。
+詳しくは[生成規則](docs/generation.md)を参照してください。
 
 登録方法の詳細は [Smithy のコード生成プラグイン開発ガイド](https://smithy.io/2.0/guides/building-codegen/creating-codegen-repo.html) を参照してください。

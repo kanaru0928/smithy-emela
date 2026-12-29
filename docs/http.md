@@ -2,6 +2,13 @@
 
 [対象の 7 プロトコル](generation.md#生成対象と設定)のうち、この文書は [AWS restJson1](https://smithy.io/2.0/aws/protocols/aws-restjson1-protocol.html) の送受信を扱う。[認証と署名](design.md#認証)はプロトコルの選択と分けて扱う。
 
+## 現在の対応範囲
+
+認証不要の操作で、本文のないリクエストと固定クエリ、通常・貪欲な `String` のパスラベルに対応する。
+応答は Unit または構造体で、JSON のメンバーには標準の String、Boolean、Integer と入れ子の構造体を使える。
+省略可能なメンバーと `@jsonName` に対応する。
+動的なクエリ、ヘッダーへのバインド、リクエスト本文、既定値、コレクションなどは未対応で、以下の仕様には今後の実装も含む。
+
 ## 生成条件
 
 [生成対象と設定](generation.md#生成対象と設定)に従う。サービスが restJson1 を宣言していれば `service` の指定だけでクライアントを生成する。[http.smithy](examples/users/http.smithy) にはプロトコル宣言がないため、[smithy-build.json](examples/users/smithy-build.json) で `"protocol": "aws.protocols#restJson1"` を指定する。これは利用者がサーバーの通信仕様を把握している場合だけ使う。
@@ -14,7 +21,7 @@
 
 Smithy 側で操作のバインディング、本文の形式、認証方式を解決する。汎用ライブラリには shape ID、AWS の認証情報取得、署名、モデルエラーの判定を持ち込まない。例えば JSON は SDK 側で UTF-8 に変換し、CBOR はバイト列のまま渡す。
 
-以下の `HttpTransport` と `FetchTransport` は呼び出し例の仮称。汎用ライブラリのリポジトリ名、公開 API、実行環境別の実装はまだ決定していない。
+[http-client-emela](https://github.com/kanaru0928/http-client-emela) の `Client.Http` に送信を委譲する。
 
 ## 接続先の渡し方
 
@@ -22,19 +29,20 @@ Smithy 側で操作のバインディング、本文の形式、認証方式を�
 
 ```emel
 import UserService.{UserServiceClient, UserServiceClientConfig}
-# FetchTransport は汎用 HTTP ライブラリから import する
-import UserServiceTypes.{UserNotFound, ClientError}
+import Client.Node.{SystemHttp}
+import SmithyEmelaRuntime.{ClientError}
+import UserServiceTypes.{UserNotFound}
 
 # get_user_name と同じモジュールでの呼び出し例
 fn live() -> String fails UserNotFound | ClientError {
   config = UserServiceClientConfig(endpoint: "https://example.test/api")
-  with FetchTransport, UserServiceClient(config: config) {
+  with SystemHttp(max_request: 0, max_response: 1048576), UserServiceClient(config: config) {
     get_user_name("123")
   }
 }
 ```
 
-アプリケーションは `uses { UserService }` を宣言し、通信は handler 内の `HttpTransport` に委譲する。テスト用の `MockUserService` は `HttpTransport` を要求しない。
+アプリケーションは `uses { UserService }` を宣言し、通信は handler 内の `Client.Http` に委譲する。テスト用の `MockUserService` は `Client.Http` を要求しない。
 
 ## 一往復の契約
 
@@ -66,17 +74,19 @@ fn live() -> String fails UserNotFound | ClientError {
 | 本文 | document バインディング、`httpPayload` の string、structure、union、document、blob。blob は直接の payload なら生バイト列、JSON 内では Base64 |
 | 応答コード | `httpResponseCode` は実際の整数ステータスを使う |
 
-ヘルパーはサービスモジュール内の非公開関数として生成する。操作のリクエスト構築、応答の復号、失敗の変換を分け、HTTP handler は構築済みの Request を `HttpTransport` の send に一度だけ渡す。各 helper の生成は shape ID と変換方向ごとに一度とし、再帰参照をインライン展開しない。
+ヘルパーはサービスモジュール内の非公開関数として生成する。操作のリクエスト構築、応答の復号、失敗の変換を分け、HTTP handler は構築済みの Request を `Client.Http` の send に一度だけ渡す。各 helper の生成は shape ID と変換方向ごとに一度とし、再帰参照をインライン展開しない。
 
 ### 応答と失敗
 
 - 2xx を成功として扱う。`@http` の code は通常の成功コード。レスポンスのステータス、ヘッダー、本文をそれぞれ復号する。Unit 出力の空本文では JSON パーサーを呼ばない。本文必須メンバーの欠落、型違い、非 JSON は ClientError。
 - 非 2xx は [restJson1 のエラー識別規則](https://smithy.io/2.0/aws/protocols/aws-restjson1-protocol.html#operation-error-serialization) に基づき、`X-Amzn-Errortype`、JSON の `__type`、`code` の順に最初の非空文字列を使う。最初の `:` 以降を除き、次に最初の `#` 以前を除く。`example.users#UserNotFound:details` は `UserNotFound` になる。
 - 操作固有とサービス共通のエラーを shape ID で重複排除し、元の shape 名で照合する。判別子が一致した型だけに復号する。同じ 400 を複数のエラーで使える。判別子が欠落、不明、曖昧な場合はステータスだけから推測せず ClientError。
-- `pub error ClientError(message: String)` を各 SDK の型モジュールに 1 回生成する。契約のみでも各操作の `fails` に含める。モデルのエラーを ID 順に列挙し、ClientError を最後に置く。成功時は `resume(output)`、Unit は `resume(())`、失敗時は `fail` を使う。
-- 入力不正、通信、復号、未知の HTTP エラーはそれぞれ `input`、`transport`、`decode`、`http` を理由としてメッセージに含める。例は `GetUser: http 503`。操作名と取得できたステータスを含め、URL、認証情報、本文、入力値は含めない。自動再試行はしない。
+- 契約のみでも `SmithyEmelaRuntime.ClientError` を使い、モデルエラーの後に列挙する。
+  `operation` は Smithy の元の操作名とし、`kind` には入力不正なら `Input`、通信失敗なら `Transport`、復号失敗なら `Decode(status:)`、未知のエラーなら `UnknownServiceError(status:, code:)` を設定する。
+  自動再試行は行わない。
 - ストリーミング、イベントストリーム、ホスト書き換え、未対応のメソッド・バインディング・必須の通信変換は、操作 ID と原因を付けて生成前に診断する。ドキュメントや例など通信に影響しない trait は無視できる。
 
 ## HTTP テスト
 
-[client_test.emel](examples/users/client_test.emel) は Std.Http 版の見本。汎用ライブラリの API 確定後にテスト用 handler と本文の比較を移植する。[実行手順](verification.md#生成結果の確認) に従う。外部の API や認証情報は使わない。
+[client_test.emel](examples/users/client_test.emel) は `Client.TestHttp` で送信内容とエラー分類を検査する。
+[実行手順](verification.md#生成結果の確認) に従い、外部の API や認証情報は使わない。
