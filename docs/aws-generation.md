@@ -1,6 +1,7 @@
 # AWS の全サービスを一括生成する
 
-[固定版の AWS モデル](https://github.com/aws/aws-sdk-go-v2/tree/f2a16bcdd62fa0e69a1c2a386c68e54150b63c9d/codegen/sdk-codegen/aws-models) 459 件と [Smithy 1.75.1](https://github.com/smithy-lang/smithy/tree/1.75.1) の trait 定義を使う。
+[aws/api-models-aws](https://github.com/aws/api-models-aws/tree/2db75858fb106a3570a7f936172e785c7b2f12c1/models) の 457 サービスに、[削除前の同リポジトリ](https://github.com/aws/api-models-aws/tree/b62fee37db08daa9e8155b8217b59c755bf40ea0/models) から `lookoutequipment` と `proton` を加える。
+計 459 件のモデルと [Smithy 1.75.1](https://github.com/smithy-lang/smithy/tree/1.75.1) の trait 定義を使う。
 `sdk` サブプロジェクトが `core` と `aws` を読み込み、Smithy Build でサービス別に Pome を生成する。
 一括生成用のコードは[配布する 2 つの JAR](../README.md#開発) に含めない。
 
@@ -73,7 +74,7 @@ JSON ファイルごとに独立した Smithy Build の projection を作り、�
 
 各サービスで 3 ファイルの出力パスと、生成された `effect` の操作数を確認する。
 [TopDownIndex](https://github.com/smithy-lang/smithy/blob/1.75.1/smithy-model/src/main/java/software/amazon/smithy/model/knowledge/TopDownIndex.java) でサービスから参照できる操作を resource 経由も含めて数え、合計 20,985 操作と照合する。
-[HealthLake](https://github.com/aws/aws-sdk-go-v2/blob/f2a16bcdd62fa0e69a1c2a386c68e54150b63c9d/codegen/sdk-codegen/aws-models/healthlake.json) に含まれる、サービスが参照しない別名前空間の操作定義 5 件は集計から除く。
+[HealthLake](https://github.com/aws/api-models-aws/blob/2db75858fb106a3570a7f936172e785c7b2f12c1/models/healthlake/service/2017-07-01/healthlake-2017-07-01.json) に含まれる、サービスが参照しない別名前空間の操作定義 5 件は集計から除く。
 
 失敗があるか件数が合わない場合はコマンドが失敗する。
 `sbt sdk/generate` を直接実行した場合は途中の出力が残るため、成功時の出力だけを利用する。

@@ -129,7 +129,7 @@ Emela の `check` と `test` をパッケージ単体と別 Pome の利用例で
   期限直前と期限ちょうど、再生成の成功と失敗、旧設定への影響も固定時計で検証する。
 - 公式の固定例に基づく署名の値を比較する。
   別に記録用の署名関数と HTTP handler を使い、両者に渡った URL、クエリの重複、ヘッダー、非 UTF-8 本文の一致を検証する。
-- [固定された AWS モデル](https://github.com/aws/aws-sdk-go-v2/tree/f2a16bcdd62fa0e69a1c2a386c68e54150b63c9d/codegen/sdk-codegen/aws-models) から対象操作を `operations` で選ぶ。
+- [固定された AWS モデル](https://github.com/aws/api-models-aws/tree/2db75858fb106a3570a7f936172e785c7b2f12c1/models) から対象操作を `operations` で選ぶ。
   Lambda GetFunction、S3 ListObjectsV2、DynamoDB GetItem、Secrets Manager GetSecretValue、STS GetCallerIdentity、EC2 DescribeInstances、CloudWatch ListMetrics で成功、既知・未知のエラー、不正な本文を確認する。
 - ストリーム、イベントストリーム、未対応の署名方式・エンドポイント機能は操作 ID と原因を診断する。
   未署名での代替送信を禁止する。
