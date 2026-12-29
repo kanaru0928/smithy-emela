@@ -23,7 +23,7 @@
 ```
 
 設定は JSON オブジェクト。
-以下のキーだけを受け付け、`operations` 以外の値には空でない文字列を指定する。
+以下のキーだけを受け付け、`operations` と `awsSdk` 以外の値には空でない文字列を指定する。
 
 | キー | 省略時 | 指定時 |
 | --- | --- | --- |
@@ -31,6 +31,9 @@
 | `protocol` | サービスが宣言したプロトコルから選ぶ | 下記の 7 種類からプロトコルの shape ID を指定する。モデルにプロトコル宣言があれば、その中に指定値が必要 |
 | `operations` | resource 経由を含む全操作 | サービス内の完全な操作 ID の配列。空配列や重複は不可。例は `["example.users#GetUser"]` |
 | `module` | サービス名からファイル名を生成 | 出力ファイルの共通部分だけを指定。下記の規則に従う |
+| `awsSdk` | `false` | 真偽値。`true` では [AWS SDK 向けの設定](#aws-sdk-向けの設定)を適用する |
+
+既定の設定では、次の規則でプロトコルを選ぶ。
 
 | モデルと設定 | 結果 |
 | --- | --- |
@@ -42,6 +45,28 @@
 生成できるプロトコルは `aws.protocols#restJson1`、`aws.protocols#restXml`、`aws.protocols#awsJson1_0`、`aws.protocols#awsJson1_1`、`aws.protocols#awsQuery`、`aws.protocols#ec2Query`、`smithy.protocols#rpcv2Cbor`。REST の URI とメソッドの規則を RPC に適用しない。
 
 プロトコル宣言は組み立て済みモデル上の protocolDefinition trait を持つ trait から取得する。モデルで参照される外部 trait の定義は Smithy Build 側で解決しておく。明示指定はプロトコル宣言のない既存モデルに通信形式を指定する手段で、モデル自体を書き換えない。
+
+### AWS SDK 向けの設定
+
+AWS のモデルと trait 定義を読み込んだ上で、`plugins.emela` に次のように指定する。
+
+```json
+{
+  "service": "com.amazonaws.s3#AmazonS3",
+  "module": "sdk",
+  "awsSdk": true
+}
+```
+
+`protocol` を省略すると、宣言された対応プロトコルを完全な shape ID の昇順に並べて先頭を選ぶ。
+選択できないときは診断を返す。
+`protocol` を指定した場合の検証と `operations` で対象を絞り込む方法は通常の生成と同じ。
+
+通常の生成で SigV4 の対象を [7 操作](design.md#aws-sigv4) に限定する制約を外し、操作ごとに認証方式を選ぶ。
+生成したクライアントは `aws-emela-runtime` の未公開の拡張を必要とする。
+ストリーミングの blob は全体をバッファに保持する。
+EventStream を使う操作は `effect` に含めるが、HTTP handler はリクエストを送信せずに `ClientError` の `Input` を返す。
+対象モデルの版と操作数は[一括生成の手順](aws-generation.md)を参照。
 
 ## 出力モジュールの指定
 
@@ -143,7 +168,7 @@ pub type GetUserInput(id: UserId)
 標準の単純型は直接対応付け、モデル側で定義された単純型には原則として上記の専用型を使う。
 ただし、サービスの `rename` と名前変換を適用した結果が対応する組み込み型の名前と一致するときは、その型を直接使う。
 例えば `string String` は `String`、`boolean Bool` は `Bool` になる。
-`string Bool` のように対応先と異なる標準型名との衝突は診断する。
+通常の生成では `string Bool` のように対応先と異なる標準型名との衝突は診断する。
 
 | Smithy | Emela | 変換時の注意 |
 | --- | --- | --- |
@@ -173,6 +198,16 @@ pub type GetUserInput(id: UserId)
    その名前も使用済みなら末尾に 2 から順に空いている最小の数を付ける。
    通信値は変更しない。
 5. その他の変換後の重複、空の識別子、無効な識別子は生成前の診断とする。文字列リテラル内の引用符、バックスラッシュ、改行、補間開始記号は Emela の構文に従ってエスケープする。
+
+### AWS SDK の識別子
+
+`awsSdk` が `true` のとき、次の衝突は通信値を維持したまま解決する。
+
+- モデルの型名が `Option` などの組み込み名と重なる場合は `OptionValue` のように `Value` を付ける。
+- `Bytes`、`Instant`、`Map`、`Dynamic` はモデルの名前を維持し、型モジュール内の標準型を `Instant.Instant` のように修飾する。
+- `None`、`Some`、`True`、`False`、`Less`、`Equal`、`Greater`、`External`、`Self` と重なる列挙子や union のタグには `Value` を付ける。
+  例えば `SELF` は `SelfValue` になり、元の文字列 `"SELF"` で送受信する。
+- `Value` を付けた名前も使用済みなら、末尾に 2 から順に空いている最小の数を付ける。
 
 ## 同じ名前の型を区別する方法
 

@@ -4,9 +4,10 @@
 
 Smithy モデルから Emela のソースコードを生成する Smithy Build プラグイン。実装は Scala 3、ビルドは sbt、テストは MUnit を使う。バージョンは `build.sbt` と `project/build.properties` を参照する。
 
-- `src/main/scala/io/github/kanaru0928/smithy/emela/EmelaPlugin.scala` がエントリーポイント。公開名は `emela`。
-- `src/main/resources/META-INF/services/software.amazon.smithy.build.SmithyBuildPlugin` に実装クラスの完全修飾名を登録する。クラスの移動や改名時は登録も更新する。
-- `src/test/scala` の `EmelaPluginSuite` で Smithy による検出と実行を検証する。
+- `core/src/main/scala/io/github/kanaru0928/smithy/emela/EmelaPlugin.scala` がエントリーポイント。公開名は `emela`。
+- `aws` は `core` に依存する。AWS 固有の認証、プロトコル、サービス別の変換は `aws` に置く。
+- `core` の `SmithyBuildPlugin` と `aws` の `ClientExtensionProvider` は各モジュールの `src/main/resources/META-INF/services/` に登録する。クラスの移動や改名時は登録も更新する。
+- ルートの `src/test/scala` で両モジュールの結合を検証する。
 
 ## 作業方針
 
@@ -21,4 +22,6 @@ Smithy モデルから Emela のソースコードを生成する Smithy Build �
 
 ## 検証と報告
 
-差分を確認して `sbt test` を実行する。ビルド設定やサービス登録を変更した場合は `sbt package` も実行し、JAR に登録ファイルと実装クラスが入っていることを確認する。結果と未確認事項は日本語で簡潔に報告する。
+差分を確認して `sbt test` を実行する。
+ビルド設定やサービス登録を変更した場合は `sbt package` も実行し、各 JAR に対応する登録ファイルと実装クラスが入っていることを確認する。
+結果と未確認事項は日本語で簡潔に報告する。
