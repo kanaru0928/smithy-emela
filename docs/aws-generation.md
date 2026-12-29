@@ -1,16 +1,16 @@
 # AWS の全サービスを一括生成する
 
-[固定版の AWS モデル](https://github.com/aws/aws-sdk-go-v2/tree/f2a16bcdd62fa0e69a1c2a386c68e54150b63c9d/codegen/sdk-codegen/aws-models) 459 件と [Smithy 1.75.1](https://github.com/smithy-lang/smithy/tree/1.75.1) の trait 定義を使う。
-ルートの `Test / runMain` は `core` と `aws` をクラスパスに含める。
-一括生成用の `GenerateAws` はルートのテスト用クラスで、配布する JAR には含めない。
-Smithy Build から生成する場合は [2 つの JAR](../README.md#開発) をクラスパスに追加し、`emela` プラグインを設定する。
+[aws/api-models-aws](https://github.com/aws/api-models-aws/tree/2db75858fb106a3570a7f936172e785c7b2f12c1/models) の 457 サービスに、[削除前の同リポジトリ](https://github.com/aws/api-models-aws/tree/b62fee37db08daa9e8155b8217b59c755bf40ea0/models) から `lookoutequipment` と `proton` を加える。
+計 459 件のモデルと [Smithy 1.75.1](https://github.com/smithy-lang/smithy/tree/1.75.1) の trait 定義を使う。
+`sdk` サブプロジェクトが `core` と `aws` を読み込み、Smithy Build でサービス別に Pome を生成する。
+一括生成用のコードは[配布する 2 つの JAR](../README.md#開発) に含めない。
 
 ## 生成内容と制約
 
 各サービスに [AWS SDK 向けの設定](generation.md#aws-sdk-向けの設定)を適用し、型、エラー、`effect`、HTTP クライアントを生成する。
 通常の設定では SigV4 の対象を 7 操作に限定する。
 一括生成では複数のプロトコルを宣言したサービスでも自動選択し、[標準型や列挙子との衝突](generation.md#aws-sdk-の識別子)を回避する。
-生成したクライアントの実行には `aws-emela-runtime` の未公開の拡張が必要になる。
+生成したクライアントの実行には `aws-emela-runtime` のエンドポイント解決や署名の拡張が必要になる。
 
 固定版の 20,985 操作について、有効な認証方式に SigV4 があれば優先し、次に HTTP Bearer を選ぶ。
 認証方式がない操作は匿名で扱う。
@@ -48,27 +48,36 @@ AWS へのリクエストは送信しない。
 
 ## 取得済みのモデルから生成する
 
-次の例では `inputs/aws-models/` に各サービスの JSON、`inputs/traits/` に [検証スクリプト](../scripts/verify-aws.sh) と同じモジュールの `.smithy` ファイルを用意する。
-最後の引数には未作成の出力ディレクトリを指定する。
-既存ディレクトリを指定すると、空の場合も処理を開始せずに終了する。
+リポジトリのルートに `aws-models/` と `traits/` を用意する。
+`aws-models/` には各サービスの JSON を、`traits/` には [検証スクリプト](../scripts/verify-aws.sh) と同じモジュールの `.smithy` ファイルを置く。
 
 ```sh
-sbt 'Test / runMain io.github.kanaru0928.smithy.emela.GenerateAws inputs/aws-models inputs/traits target/aws-sdk'
+sbt sdk/generate
 ```
 
-モデルをファイル名順に 1 件ずつ読み、サービスの完全な ID、`"module": "sdk"`、`"awsSdk": true` をプラグインに渡す。
-たとえば `s3.json` の生成先は `target/aws-sdk/s3/src/sdk.emel` と `target/aws-sdk/s3/src/sdk_types.emel` になる。
-各サービスを独立したパッケージとして扱い、生成物はこのリポジトリにコミットしない。
+既定では `sdk/target/generated/` に出力し、再実行時に生成ファイルを上書きする。
+別の場所を使う場合は環境変数で絶対パスを指定する。
+`SDK_OUTPUT` を指定する場合は、既存ファイルの上書きを防ぐため、未作成のディレクトリを指定する。
+
+```sh
+AWS_MODELS="$PWD/inputs/aws-models" SMITHY_TRAITS="$PWD/inputs/traits" SDK_OUTPUT="$PWD/target/aws-sdk" \
+  sbt sdk/generate
+```
+
+JSON ファイルごとに独立した Smithy Build の projection を作り、共通の trait 定義とそのサービスのモデルを読み込む。
+`emela` プラグインにはサービスの完全な ID、`"module": "sdk"`、`"awsSdk": true`、ファイル名由来の `pomeService` を渡す。
+操作の絞り込みは行わない。
+たとえば `s3.json` からは出力先の `s3/` に `Pome.toml`、`src/lib.emel`、`src/types.emel` を生成する。
+全サービスの検証後に、サービス名、モジュール名、操作数をサービス名順で `scripts/services.txt` に出力する。
 
 ## 生成時の検証範囲
 
-各サービスで 2 ファイルの出力パスと、生成された `effect` の操作数を確認する。
+各サービスで 3 ファイルの出力パスと、生成された `effect` の操作数を確認する。
 [TopDownIndex](https://github.com/smithy-lang/smithy/blob/1.75.1/smithy-model/src/main/java/software/amazon/smithy/model/knowledge/TopDownIndex.java) でサービスから参照できる操作を resource 経由も含めて数え、合計 20,985 操作と照合する。
-[HealthLake](https://github.com/aws/aws-sdk-go-v2/blob/f2a16bcdd62fa0e69a1c2a386c68e54150b63c9d/codegen/sdk-codegen/aws-models/healthlake.json) に含まれる、サービスが参照しない別名前空間の操作定義 5 件は集計から除く。
+[HealthLake](https://github.com/aws/api-models-aws/blob/2db75858fb106a3570a7f936172e785c7b2f12c1/models/healthlake/service/2017-07-01/healthlake-2017-07-01.json) に含まれる、サービスが参照しない別名前空間の操作定義 5 件は集計から除く。
 
-モデルごとの失敗は入力ファイル名とともに報告し、残りのモデルも検査する。
 失敗があるか件数が合わない場合はコマンドが失敗する。
-`GenerateAws` を直接実行した場合は途中の出力が残るため、成功時の出力だけを利用する。
+`sbt sdk/generate` を直接実行した場合は途中の出力が残るため、成功時の出力だけを利用する。
 この検証の対象はソースの生成までで、Emela のコンパイルや実サービスとの通信は含まない。
 
 ## 生成した SDK を Emela で検証する
@@ -77,13 +86,13 @@ Emela 0.29.2、Node.js と、`resolve_rules`、`checksum_headers`、`sign_unsign
 `AWS_EMELA_RUNTIME` には `sigv4/` を含むランタイムのルートを指定する。
 通常の [STS 結合テスト](verification.md#ランタイムとの結合)で使用した旧版には、これらの拡張がない。
 
-リポジトリのルートで、`GenerateAws` が出力したディレクトリを各スクリプトに渡す。
+リポジトリのルートで、`sbt sdk/generate` が出力したディレクトリを各スクリプトに渡す。
 `scripts/verify-aws.sh` は出力を削除するため、[取得済みのモデルから生成する](#取得済みのモデルから生成する)手順で出力を残しておく。
 
 ```sh
 export AWS_EMELA_RUNTIME=/path/to/aws-emela-runtime
-scripts/check-aws.sh target/aws-sdk
-scripts/test-aws.sh target/aws-sdk
+scripts/check-aws.sh sdk/target/generated
+scripts/test-aws.sh sdk/target/generated
 ```
 
 両スクリプトは `target/` に一時プロジェクトを作り、[共通の設定](../scripts/aws-project.sh)でランタイムと `sigv4` をローカルのパスに置き換えて `emela pome install` を実行する。

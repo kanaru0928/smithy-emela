@@ -12,6 +12,7 @@ private[emela] trait ClientExtensionProvider:
       protocols: Set[String], settings: ObjectNode, problems: Diagnostics): Option[ClientExtension]
 
 private[emela] trait ClientExtension:
+  def pomeManifest(protocol: String): Option[String] = None
   def flexibleNames: Boolean = false
   def automaticProtocol: Boolean = false
   def handlesHttpTraits: Boolean = false

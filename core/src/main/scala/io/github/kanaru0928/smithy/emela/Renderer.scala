@@ -8,10 +8,16 @@ private[emela] object Renderer:
     val renderer = RendererImpl(unit)
     // Detect unrepresentable recursive collections before descending into their codecs.
     val types = renderer.typeSource
-    Vector(
-      s"${unit.module}.emel" -> renderer.serviceSource,
-      s"${unit.module}_types.emel" -> types
-    ).sortBy(_._1)
+    unit.pomeManifest match
+      case Some(manifest) => Vector(
+        "Pome.toml" -> manifest,
+        "src/lib.emel" -> renderer.serviceSource,
+        "src/types.emel" -> types
+      )
+      case None => Vector(
+        s"${unit.module}.emel" -> renderer.serviceSource,
+        s"${unit.module}_types.emel" -> types
+      ).sortBy(_._1)
 
 private final class RendererImpl(unit: CompilationUnit):
   import ShapeType.*

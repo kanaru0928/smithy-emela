@@ -4,11 +4,11 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/aws-project.sh"
 
 failures=0
-for service in "${services[@]}"; do
-  name=${service%/}
-  name=${name##*/}
+for manifest in "${services[@]}"; do
+  service=${manifest%/*}
+  name=${service##*/}
   if (
-    cp "${service}src/"{sdk,sdk_types}.emel "$work/src/" &&
+    cp "$service/src/"{lib,types}.emel "$work/src/" &&
       cd "$work" && emela check
   ) > "$work/check.log" 2>&1; then
     result=OK

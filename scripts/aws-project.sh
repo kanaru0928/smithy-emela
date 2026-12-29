@@ -7,7 +7,7 @@ generated=$(cd "$1" && pwd)
 runtime=$(cd "${AWS_EMELA_RUNTIME:?Set AWS_EMELA_RUNTIME to the local aws-emela-runtime directory}" && pwd)
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 shopt -s nullglob
-services=("$generated"/*/)
+services=("$generated"/*/Pome.toml)
 if (( ${#services[@]} == 0 )); then
   echo "No SDK directories in $generated" >&2
   exit 2
@@ -17,7 +17,6 @@ mkdir -p target
 work=$(mktemp -d target/aws-project.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/src"
-printf 'import Sdk\nfn main() {}\n' > "$work/src/main.emel"
 cp docs/examples/users/Pome.toml "$work/Pome.toml"
 cat >> "$work/Pome.toml" <<TOML
 "github.com/kanaru0928/http-client-emela" = "v0.1.0"

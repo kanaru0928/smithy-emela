@@ -53,7 +53,8 @@ private[emela] case class CompilationUnit(
   def bearer = operations.exists(_.bearer)
   lazy val byId = types.map(t => t.id -> t).toMap
   def declarations = types.filter(_.declared)
-  def typeModule = Names.pascal(module) + "Types"
+  lazy val pomeManifest = protocol.flatMap(extension.pomeManifest)
+  def typeModule = if pomeManifest.isDefined then "Types" else Names.pascal(module) + "Types"
   def client = effect + "Client"
   def config = client + "Config"
 
