@@ -48,7 +48,10 @@ MUnit の `EmelaPluginSuite` でサービス検出のテストを残す。各入
 
 - 汎用 HTTP ライブラリは Smithy と AWS への依存なしでビルドする。ローカルのエコーサーバーにバイト列 `00 FF 80` を送り、受信結果との完全一致を検証する。SDK 側でも CBOR と blob の本文が UTF-8 変換を経ずに届くことを検証する。
 - 7 プロトコルそれぞれで、生成したクライアントの送信内容、正常応答、モデルエラーを検証する。以下の GetUser は restJson1 の例。
-- AWS ランタイムを依存に含めない自作 API のクライアントをコンパイルする。別途 [AWS ランタイム](aws-emela-runtime.md) の実装後に、AWS 向けには ClientConfig にテスト用 Provider を渡し、実際の認証情報を使わず署名処理との接続を検証する。
+- AWS ランタイムを依存に含めない自作 API のクライアントをコンパイルする。
+  AWS 向けには固定の認証情報と時計を使い、実際の AWS へ送信せずに検証する。
+  `sbt test` の後に `AWS_EMELA_RUNTIME=/path/to/aws-emela-runtime sh src/test/emela/verify.sh` を実行すると、通常の結合テストに加えて STS の署名、応答、期限切れ時の送信停止を検証する。
+  検証に使ったランタイムは `410fe69fdaad049936c406bbd0d1fd8dd1e4d234`。
 - AWS ランタイム側で、自動探索は環境変数、共有プロファイル、ECS、EC2 の取得元をそれぞれテスト用の値や応答に置き換えて検証する。
 
 ### 境界条件

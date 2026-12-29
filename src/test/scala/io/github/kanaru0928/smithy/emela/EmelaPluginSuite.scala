@@ -422,3 +422,143 @@ class EmelaPluginSuite extends munit.FunSuite:
     assert(!generate(model, """{"service":"example#Catalog"}""")("catalog.emel").contains("Auth.Provider"))
     save(files, "bearer")
   }
+
+  test("matching primitive names use built-ins while distinct names and service renames retain wrappers") {
+    def model(rename: String = "") = assemble(s"""namespace example
+      |service Weather { version: "1", operations: [Read] $rename }
+      |operation Read { input: Record, output: Record }
+      |structure Record { title: String, enabled: Bool, owner: UserId }
+      |string String
+      |boolean Bool
+      |string UserId
+      |""".stripMargin)
+    val files = generate(model(), """{"service":"example#Weather","protocol":"aws.protocols#awsJson1_0"}""")
+    val types = files("weather_types.emel")
+    assert(types.contains("title: Option[String]"))
+    assert(types.contains("enabled: Option[Bool]"))
+    assert(!types.contains("pub type String("))
+    assert(!types.contains("pub type Bool("))
+    assert(types.contains("pub type UserId(value: String)"))
+    assert(generate(model("""rename: { "example#String": "Title" }"""))("weather_types.emel")
+      .contains("pub type Title(value: String)"))
+    rejected(assemble("""namespace example
+      |service Weather { version: "1", operations: [Read] }
+      |operation Read { output: Record }
+      |structure Record { title: Bool }
+      |string Bool
+      |""".stripMargin), settings, "example#Bool", "standard type")
+  }
+
+  private val awsAuth = """namespace aws.auth
+    |@authDefinition @trait(selector: "service")
+    |structure sigv4 { @required name: String }
+    |@authDefinition @trait(selector: "service")
+    |structure sigv4a { @required name: String }
+    |""".stripMargin
+
+  test("regional STS uses SigV4 when both schemes are available and rejects unsupported signing") {
+    val service = """namespace com.amazonaws.sts
+      |@aws.auth#sigv4(name: "sts")
+      |@aws.auth#sigv4a(name: "sts")
+      |service AWSSecurityTokenServiceV20110615 {
+      |    version: "2011-06-15"
+      |    operations: [GetCallerIdentity]
+      |}
+      |operation GetCallerIdentity { input: GetCallerIdentityRequest, output: GetCallerIdentityResponse }
+      |structure GetCallerIdentityRequest {}
+      |structure GetCallerIdentityResponse { Account: String }
+      |""".stripMargin
+    val config = """{"service":"com.amazonaws.sts#AWSSecurityTokenServiceV20110615",
+      |"module":"sts","protocol":"aws.protocols#awsQuery"}""".stripMargin
+    val files = generate(assemble(awsAuth, service), config)
+    assertEquals(files.keySet, Set("sts.emel", "sts_types.emel"))
+    val source = files("sts.emel")
+    assertEquals(source.linesIterator.count(_.contains("Auth.resolve(provider)")), 1)
+    assertEquals(source.linesIterator.count(_.contains("AwsRuntime.sign(")), 1)
+    assertEquals(source.linesIterator.count(_.contains("client.send(")), 1)
+    assert(source.contains("raw.url, combined, raw.body"))
+    assert(source.contains("Client.Request(headers:, ..raw)"))
+    save(files, "sts")
+    rejected(assemble(awsAuth, service.replace("@aws.auth#sigv4(name: \"sts\")", "")),
+      config, "GetCallerIdentity", "aws.auth#sigv4a")
+    rejected(assemble(awsAuth, service.replace("GetCallerIdentity", "Other")),
+      config, "com.amazonaws.sts#Other", "unsupported SigV4")
+    rejected(assemble(awsAuth, service.replace("\"sts\"", "\"other\"")),
+      config, "GetCallerIdentity", "unsupported SigV4")
+  }
+
+  test("S3 resolves the bucket once and signs the final path and query") {
+    val model = assemble(awsAuth, """namespace com.amazonaws.s3
+      |@aws.auth#sigv4(name: "s3")
+      |service AmazonS3 { version: "2006-03-01", operations: [ListObjectsV2] }
+      |@readonly @http(method: "GET", uri: "/{Bucket}?list-type=2")
+      |operation ListObjectsV2 { input: ListObjectsV2Request }
+      |@input structure ListObjectsV2Request {
+      |    @required @httpLabel Bucket: BucketName
+      |    @httpQuery("prefix") Prefix: Prefix
+      |}
+      |string BucketName
+      |string Prefix
+      |""".stripMargin)
+    val files = generate(model, """{"service":"com.amazonaws.s3#AmazonS3","protocol":"aws.protocols#restXml"}""")
+    val source = files("amazon_s3.emel")
+    assert(source.contains("""wire_url(endpoint, "/", "list-type=2","""))
+    assert(source.contains("""Some(("Bucket", bucket))"""))
+    assert(source.contains("""("Prefix", p)"""))
+    assert(source.contains("""now, "GET", raw.url, combined, raw.body"""))
+    assert(!source.contains("Http.encode_label("))
+  }
+
+  test("DynamoDB rejects account-specific table ARNs before resolving or signing") {
+    val model = assemble(awsAuth, """namespace com.amazonaws.dynamodb
+      |@aws.auth#sigv4(name: "dynamodb")
+      |service DynamoDB_20120810 { version: "2012-08-10", operations: [GetItem] }
+      |operation GetItem { input: GetItemInput }
+      |@input structure GetItemInput { @required TableName: TableArn }
+      |string TableArn
+      |""".stripMargin)
+    val config = """{"service":"com.amazonaws.dynamodb#DynamoDB_20120810",
+      |"protocol":"aws.protocols#awsJson1_0","module":"dynamo_db"}""".stripMargin
+    val source = generate(model, config)("dynamo_db.emel")
+    val guard = source.indexOf("""String.starts_with(table, "arn:")""")
+    assert(guard >= 0 && guard < source.indexOf("AwsRuntime.resolve("))
+    assert(source.contains("kind: SmithyEmelaRuntime.Input"))
+  }
+
+  test("only variants colliding with constructors are prefixed and wire values stay unchanged") {
+    val model = assemble("""namespace example
+      |service Weather { version: "1", operations: [Read] }
+      |operation Read { input: Record, output: Record }
+      |structure Record { status: RestoreStatus, attribute: OptionalObjectAttributes }
+      |structure RestoreStatus { active: Boolean }
+      |enum OptionalObjectAttributes {
+      |    RESTORE_STATUS = "RestoreStatus"
+      |    OTHER = "Other"
+      |}
+      |""".stripMargin)
+    val files = generate(model, """{"service":"example#Weather","protocol":"aws.protocols#awsJson1_0"}""")
+    val types = files("weather_types.emel")
+    assert(types.contains("pub type RestoreStatus("))
+    assert(types.contains("  OptionalObjectAttributesRestoreStatus\n  Other\n"))
+    val source = files("weather.emel")
+    val tag = "WeatherTypes.OptionalObjectAttributes.OptionalObjectAttributesRestoreStatus"
+    assert(source.contains(s"""$tag -> Dynamic.Text("RestoreStatus")"""))
+    assert(source.contains(s""""RestoreStatus" -> $tag"""))
+  }
+
+  test("prefixed variants reserve existing and newly assigned names") {
+    val model = assemble("""namespace example
+      |service Weather { version: "1", operations: [Read] }
+      |operation Read { output: Record }
+      |structure Record { one: Flag, two: Flag2, mode: Mode }
+      |structure Flag {}
+      |structure Flag2 {}
+      |enum Mode {
+      |    FLAG
+      |    FLAG2
+      |    MODE_FLAG
+      |}
+      |""".stripMargin)
+    val types = generate(model)("weather_types.emel")
+    assert(types.contains("  ModeFlag2\n  ModeFlag22\n  ModeFlag\n"))
+  }

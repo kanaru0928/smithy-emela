@@ -29,7 +29,8 @@ private[emela] case class DataType(
     unknown: String = "Unknown"
 ):
   def declared: Boolean =
-    kind != ShapeType.LIST && kind != ShapeType.MAP && id.getNamespace != "smithy.api"
+    kind != ShapeType.LIST && kind != ShapeType.MAP && id.getNamespace != "smithy.api" &&
+      !Primitive.names.get(kind).contains(name)
 
 private[emela] case class Operation(
     id: ShapeId,
@@ -38,6 +39,7 @@ private[emela] case class Operation(
     output: ShapeId,
     errors: Vector[ShapeId],
     bearer: Boolean,
+    sigV4: Boolean,
     http: Option[HttpOperation]
 ):
   def references: Vector[ShapeId] = Vector(input, output) ++ errors
@@ -54,6 +56,7 @@ private[emela] case class CompilationUnit(
     noWrapping: Boolean,
     queryCompatible: Boolean
 ):
+  def sigV4 = operations.exists(_.sigV4)
   def bearer = operations.exists(_.bearer)
   lazy val byId = types.map(t => t.id -> t).toMap
   def declarations = types.filter(_.declared)

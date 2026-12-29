@@ -52,3 +52,26 @@ sed '/^\[external\]/i\
 ' "$work/cbor_users/Pome.toml" > "$project/Pome.toml"
 (cd "$project" && emela pome install && emela check && emela test)
 node "$fixtures/echo.mjs" "$project"
+
+if [ -n "${AWS_EMELA_RUNTIME:-}" ]; then
+  runtime=$(cd "$AWS_EMELA_RUNTIME" && pwd)
+  project="$work/sts"
+  mkdir -p "$project/src" "$project/test"
+  cp target/generated/sts/*.emel "$project/src/"
+  cp "$fixtures/sts_test.emel" "$project/test/"
+  printf 'import Sts\nfn main() {}\n' > "$project/src/main.emel"
+  cat docs/examples/users/Pome.toml > "$project/Pome.toml"
+  cat >> "$project/Pome.toml" <<TOML
+"github.com/kanaru0928/http-client-emela" = "v0.1.0"
+"github.com/kanaru0928/xml-emela" = "v0.2.1"
+"github.com/kanaru0928/aws-emela-runtime" = "v0.1.0"
+
+[replace]
+"github.com/kanaru0928/aws-emela-runtime" = { path = "$runtime" }
+"github.com/kanaru0928/aws-emela-runtime/sigv4" = { path = "$runtime/sigv4" }
+
+[external]
+allow = ["github.com/kanaru0928/aws-emela-runtime/sigv4", "github.com/kanaru0928/http-client-emela"]
+TOML
+  (cd "$project" && emela pome install && emela check && emela test)
+fi

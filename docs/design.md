@@ -49,7 +49,22 @@ pub fn configure(endpoint: String) {
 操作実行時は設定を再利用し、`@auth([])` を指定した操作には認証ヘッダーを付けない。
 全操作が認証不要なら従来どおり接続先だけで設定を構築できる。
 AWS の認証情報取得と署名は [別パッケージの仕様](aws-emela-runtime.md) にまとめた。
-実装が提供されるまで、SigV4 を要求する操作は生成時に診断する。
+
+### AWS SigV4
+
+[固定モデル](aws-emela-runtime.md#受け入れテスト) から `operations` で対象を選択する。
+Lambda GetFunction、S3 ListObjectsV2、DynamoDB GetItem、Secrets Manager GetSecretValue、STS GetCallerIdentity、EC2 DescribeInstances、CloudWatch ListMetrics のみ対応する。
+DynamoDB は有効な `module`（例 `dynamo_db`）、CloudWatch は `protocol`（検証時は `smithy.protocols#rpcv2Cbor`）を明示する。
+S3 の構造体は `RestoreStatus`、列挙子は `OptionalObjectAttributesRestoreStatus` として生成する。
+HTTP ヘッダーには元の値 `RestoreStatus` を送る。
+DynamoDB はテーブル名を使用し、アカウント別の接続先解決が必要になる ARN は拒否する。
+STS はリージョン別の SigV4 を選択する。
+SigV4a 単独の操作や異なる認証方式の混在は生成時に診断する。
+
+署名する SDK では [ランタイムの利用例](https://github.com/kanaru0928/aws-emela-runtime/tree/410fe69fdaad049936c406bbd0d1fd8dd1e4d234/examples/consumer) と同様に、ローカルの `aws-emela-runtime` と `sigv4` を Pome の `[replace]` で指定する。
+`make_config(region, AwsRuntime.default_provider())` で認証情報を一度取得し、生成クライアントの外側で `Client.Http` と `Std.Clock.Clock` のハンドラーを開く。
+各操作は接続先と本文を確定し、送信直前に期限を確認して署名する。
+期限切れや署名失敗の場合は `ClientError` の `Auth` を返し、送信しない。
 
 ## 生成するモジュール
 

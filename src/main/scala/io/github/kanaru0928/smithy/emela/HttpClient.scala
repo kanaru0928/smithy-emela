@@ -13,7 +13,8 @@ private[emela] object HttpClient:
         Vector("XmlEmela", "SmithyEmelaRuntime.Protocol.RestXml", "SmithyEmelaRuntime.Protocol.Query")
       case "restJson1" => Vector("SmithyEmelaRuntime.Protocol.RestJson1")
       case _ => Vector("SmithyEmelaRuntime.Protocol.RestJson1", "SmithyEmelaRuntime.Protocol.AwsJson")
-    (extra ++ Option.when(unit.bearer)("SmithyEmelaRuntime.Auth") ++ Vector("Client", "SmithyEmelaRuntime.Http",
+    val aws = if unit.sigV4 then Vector("AwsRuntime", "Std.Clock") else Vector.empty
+    (extra ++ aws ++ Option.when(unit.bearer || unit.sigV4)("SmithyEmelaRuntime.Auth") ++ Vector("Client", "SmithyEmelaRuntime.Http",
       "SmithyEmelaRuntime.Scalar", "Std.Bytes", "Std.Dynamic", "Std.Dynamic.Number",
       "Std.Http.Request", "Std.Map", "Std.Json")).map("import " + _)
 
@@ -23,6 +24,7 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
   import wire.*
   private val awsJson = protocol.startsWith("awsJson")
 
+  private val s3 = unit.sigV4 && unit.service.getNamespace == "com.amazonaws.s3"
   private val query = protocol.endsWith("Query")
   private val ec2 = protocol == "ec2Query"
   private val style = if ec2 then "Query.Ec2" else "Query.Aws"
@@ -45,8 +47,11 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
     def at(loc: software.amazon.smithy.model.knowledge.HttpBinding.Location) =
       h.request.filter(_.location == loc)
     val uri = h.uri.split("\\?", 2)
-    var path = literal(uri.head)
-    val labels = at(LABEL).zipWithIndex.map { (b, i) =>
+    // AwsRuntime already placed the bucket in the host or the endpoint path.
+    if s3 && uri.head != "/{Bucket}" then
+      throw SmithyBuildException(s"${op.id}: unsupported S3 bucket path")
+    var path = literal(if s3 then "/" else uri.head)
+    val labels = at(LABEL).filterNot(b => s3 && b.name == "Bucket").zipWithIndex.map { (b, i) =>
       val f = field(b)
       val greedy = path.contains(s"{${b.name}+}")
       val kind = if greedy then "Greedy" else "Normal"
@@ -188,8 +193,9 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
     val counts = op.errors.groupMapReduce(errorName)(_ => 1)(_ + _)
     val cases = op.errors.filter(id => counts(errorName(id)) == 1).map { id =>
       val result = response(op, id, true)
+      val modeled = if unit.byId(id).fields.isEmpty then result else s"$result escape { _ -> $decode }"
       s"""        Some(${literal(errorName(id))}) -> {
-         |          modeled = $result escape { _ -> $decode }
+         |          modeled = $modeled
          |          fail modeled
          |        }
          |""".stripMargin
@@ -220,7 +226,44 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
         |      document = Some(RestJson1.parse_document(response.body)) escape { _ -> None }
         |      code = RestJson1.error_code(header, document)""".stripMargin
     val prepare = s"""request_${op.name}(self.config.endpoint$inputArg) escape { _ -> ${failure("Input")} }"""
-    val authorized = if !op.bearer then prepare else
+    val authorized = if op.sigV4 then
+      def endpointField(name: String): String =
+        val member = unit.byId.get(op.input).flatMap(_.fields.find(_.id.getMember.get == name))
+          .filter(f => unit.byId(f.target).kind == ShapeType.STRING)
+          .getOrElse(throw SmithyBuildException(s"${op.id}: expected a string endpoint parameter $name"))
+        val suffix = if unit.byId(member.target).declared then ".value" else ""
+        if member.optional then s"Option.map(input.${member.name}, |v| v$suffix)"
+        else s"Some(input.${member.name}$suffix)"
+
+      val parameters = if s3 then
+        s"""bucket = Option.or_fail(${endpointField("Bucket")}, InvalidWire) escape { _ -> ${failure("Input")} }
+           |      prefix = Option.map(${endpointField("Prefix")}, |p| ("Prefix", p))
+           |      parameters = List.filter_map([Some(("Bucket", bucket)), prefix], |p| p)""".stripMargin
+      else if unit.service.getNamespace == "com.amazonaws.dynamodb" then
+        // Account-based endpoint routing is not supported by AwsRuntime.
+        s"""table = Option.or_fail(${endpointField("TableName")}, InvalidWire) escape { _ -> ${failure("Input")} }
+           |      if String.starts_with(table, "arn:") { ${failure("Input")} }
+           |      parameters = []""".stripMargin
+      else "parameters = []"
+      val method = op.http.map(_.method).getOrElse("POST")
+      val auth = failure("Auth")
+      s"""{
+         |      $parameters
+         |      endpoint = AwsRuntime.resolve(${literal(unit.service.toString)}, self.config.region, parameters)
+         |        escape { _ -> ${failure("Input")} }
+         |      raw = request_${op.name}(endpoint.url$inputArg) escape { _ -> ${failure("Input")} }
+         |      combined = List.append(endpoint.headers, raw.headers)
+         |      clock <- Clock.Clock
+         |      now = clock.now()
+         |      AwsRuntime.expires_at(self.config.credentials) match {
+         |        Some(end) where now >= end -> $auth
+         |        _ -> ()
+         |      }
+         |      headers = AwsRuntime.sign(self.config.credentials, endpoint, now, "$method", raw.url, combined, raw.body)
+         |        escape { _ -> $auth }
+         |      Client.Request(headers:, ..raw)
+         |    }""".stripMargin
+    else if !op.bearer then prepare else
       s"""{
          |      raw = $prepare
          |      if List.any(raw.headers, |(k, _)| String.to_ascii_lowercase(k) == "authorization") { ${failure("Auth")} }
@@ -243,7 +286,15 @@ private[emela] final class HttpClient(unit: CompilationUnit, ref: String => Stri
     val requests = unit.operations.map(request)
     val methods = unit.operations.map(method)
     val config = unit.config
-    val configuration = if !unit.bearer then s"pub type $config(endpoint: String)" else
+    val configuration = if unit.sigV4 then
+      s"""pub opaque type $config(region: String, credentials: AwsRuntime.Credentials)
+         |
+         |pub fn make_config(region: String, provider: Auth.Provider[AwsRuntime.Credentials]) -> $config
+         |  fails Auth.ConfigError uses { ProcessHost, Async } {
+         |  credentials = Auth.resolve(provider)
+         |  $config(region:, credentials:)
+         |}""".stripMargin
+    else if !unit.bearer then s"pub type $config(endpoint: String)" else
       s"""pub opaque type $config(endpoint: String, token: String)
          |
          |pub fn make_config(endpoint: String, provider: Auth.Provider[String]) -> $config
