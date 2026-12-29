@@ -5,10 +5,6 @@ import software.amazon.smithy.model.shapes.{ShapeId, ShapeType}
 
 private[emela] object Renderer:
   def apply(unit: CompilationUnit): Vector[(String, String)] =
-    unit.protocol.filterNot(Set("aws.protocols#restJson1", "aws.protocols#awsJson1_0", "aws.protocols#awsJson1_1")).foreach { protocol =>
-      throw SmithyBuildException(
-        s"${unit.service}: unsupported client protocol $protocol, select a supported protocol")
-    }
     val renderer = RendererImpl(unit)
     Vector(
       s"${unit.module}.emel" -> renderer.serviceSource,

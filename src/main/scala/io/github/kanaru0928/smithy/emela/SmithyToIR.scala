@@ -82,6 +82,12 @@ private[emela] object SmithyToIR:
         protocol.flatMap(HttpOperation.resolve(model, service, op, errors, _, problems)))
     }
 
+    def xml(s: Shape): XmlInfo = XmlInfo(
+      s.getTrait(classOf[XmlNameTrait]).toScala.map(_.getValue),
+      s.getMemberTrait(model, classOf[XmlNamespaceTrait]).toScala.map(_.getUri),
+      s.hasTrait(XmlAttributeTrait.ID), s.hasTrait(XmlFlattenedTrait.ID),
+      s.findTrait("aws.protocols#ec2QueryName").toScala.map(_.toNode.expectStringNode().getValue)
+    )
     val nullable = NullableIndex.of(model)
     def field(shape: Shape, member: MemberShape): Field =
       val raw = member.getMemberName
@@ -94,7 +100,7 @@ private[emela] object SmithyToIR:
         member.getTrait(classOf[JsonNameTrait]).toScala.map(_.getValue).getOrElse(raw),
         member.getTarget, value.isEmpty && nullable.isMemberNullable(member, NullableIndex.CheckMode.CLIENT),
         member.getTrait(classOf[DefaultTrait]).toScala.map(_.toNode), value, member.getSourceLocation,
-        member.getMemberTrait(model, classOf[TimestampFormatTrait]).toScala.map(_.getValue))
+        member.getMemberTrait(model, classOf[TimestampFormatTrait]).toScala.map(_.getValue), xml(member))
 
     val seen = mutable.Set(Primitive.unit)
     val queue = mutable.Queue.from(operations.flatMap(_.references))
@@ -112,7 +118,13 @@ private[emela] object SmithyToIR:
         val fields = shape.members.asScala.toVector.map(field(shape, _))
         fields.filter(_.enumValue.isEmpty).foreach(f => queue.enqueue(f.target))
         types += DataType(target, Names.typeName(service.getContextualName(target)), kind, fields,
-          shape.hasTrait(ErrorTrait.ID))
+          shape.hasTrait(ErrorTrait.ID), xml(shape),
+          shape.findTrait("aws.protocols#awsQueryError").toScala.flatMap(
+            _.toNode.expectObjectNode().getStringMember("code").toScala.map(_.getValue)))
     problems.validate()
     val effect = if Names.validType(id.getName) then id.getName else Names.typeName(id.getName)
-    CompilationUnit(id, module.get, effect, operations, types.result().sortBy(_.id.toString), protocol, service.getVersion)
+    CompilationUnit(id, module.get, effect, operations, types.result().sortBy(_.id.toString), protocol,
+      service.getVersion, xml(service).namespace,
+      service.findTrait("aws.protocols#restXml").toScala.exists(
+        _.toNode.expectObjectNode().getBooleanMemberOrDefault("noErrorWrapping")),
+      service.hasTrait("aws.protocols#awsQueryCompatible"))

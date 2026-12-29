@@ -17,11 +17,15 @@ verify_protocol() {
     cp "$fixtures/catalog_test.emel" "$project/test/"
   else
     cat "$fixtures/get_user.emel.in" "$fixtures/$template.emel.in" |
-      sed "s/ServiceModule/$module/g; s/Version/$version/g" > "$project/test/protocol.emel"
+      sed "s/ServiceModule/$module/g; s/Style/$version/g" > "$project/test/protocol.emel"
   fi
   {
     cat docs/examples/users/Pome.toml
     echo '"github.com/kanaru0928/http-client-emela" = "v0.1.0"'
+    case "$template" in
+      xml) echo '"github.com/kanaru0928/xml-emela" = "v0.2.1"' ;;
+      cbor) echo '"github.com/kanaru0928/cbor-emela" = "v0.1.0"' ;;
+    esac
     echo '[external]'
     echo 'allow = ["github.com/kanaru0928/http-client-emela"]'
   } > "$project/Pome.toml"
@@ -32,3 +36,18 @@ verify_protocol() {
 verify_protocol catalog Catalog - -
 verify_protocol json_ten JsonTen aws_json 1.0
 verify_protocol json_eleven JsonEleven aws_json 1.1
+verify_protocol rest_xml_users RestXmlUsers xml rest
+verify_protocol aws_query_users AwsQueryUsers xml aws
+verify_protocol ec2_query_users Ec2QueryUsers xml ec2
+verify_protocol cbor_users CborUsers cbor -
+
+project="$work/store"
+mkdir -p "$project/src" "$project/test"
+cp target/generated/binary_store/*.emel target/generated/xml_store/*.emel target/generated/catalog/*.emel "$project/src/"
+cp "$fixtures/echo.emel" "$project/src/main.emel"
+cp "$fixtures/store_test.emel" "$project/test/"
+sed '/^\[external\]/i\
+"github.com/kanaru0928/xml-emela" = "v0.2.1"
+' "$work/cbor_users/Pome.toml" > "$project/Pome.toml"
+(cd "$project" && emela pome install && emela check && emela test)
+node "$fixtures/echo.mjs" "$project"

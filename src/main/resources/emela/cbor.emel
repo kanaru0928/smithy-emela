@@ -1,0 +1,59 @@
+fn cbor_parse(body: Bytes.Bytes) {
+  CborEmela.parse(body, 16777216, 128)
+}
+
+fn cbor_bytes(value: CborEmela.Value) {
+  CborEmela.encode(value, 16777216, 128)
+}
+
+# Binary holds an encoded CBOR item so tagged times and floating-point widths survive the typed conversion.
+fn cbor_leaf(value: CborEmela.Value) {
+  Dynamic.Binary(cbor_bytes(value))
+}
+
+fn cbor_value(value: Dynamic.Dynamic) {
+  cbor_parse(Dynamic.bytes(value))
+}
+
+fn cbor_float(value: Dynamic.Dynamic) {
+  cbor_value(value) match {
+    CborEmela.Single(f) -> f
+    CborEmela.Double(f) -> f
+    _ -> fail InvalidWire
+  }
+}
+
+fn cbor_blob(value: Dynamic.Dynamic) {
+  cbor_value(value) match {
+    CborEmela.Binary(b) -> b
+    _ -> fail InvalidWire
+  }
+}
+
+fn cbor_read(value: CborEmela.Value) -> Dynamic.Dynamic fails InvalidWire {
+  {
+    value match {
+      CborEmela.NullValue -> Dynamic.Null
+      CborEmela.Boolean(b) -> Dynamic.Bool(b)
+      CborEmela.Text(s) -> Dynamic.Text(s)
+      CborEmela.Integer(n) -> Dynamic.Number(Number.from_int64(n))
+      CborEmela.ArrayValue(items) -> Dynamic.Items(List.map(items, cbor_read))
+      CborEmela.ObjectValue(fields) -> Dynamic.object(List.map(fields, |(k, v)| (k, cbor_read(v))))
+      _ -> cbor_leaf(value)
+    }
+  } escape { _ -> fail InvalidWire }
+}
+
+fn cbor_write(value: Dynamic.Dynamic) -> CborEmela.Value fails InvalidWire {
+  {
+    value match {
+      Dynamic.Null -> CborEmela.NullValue
+      Dynamic.Bool(b) -> CborEmela.Boolean(b)
+      Dynamic.Text(s) -> CborEmela.Text(s)
+      Dynamic.Number(n) -> CborEmela.Integer(Number.to_int64(n))
+      Dynamic.Items(items) -> CborEmela.ArrayValue(List.map(items, cbor_write))
+      Dynamic.Fields(fields) -> CborEmela.ObjectValue(List.map(Map.to_list(fields), |(k, v)| (k, cbor_write(v))))
+      Dynamic.Binary(b) -> cbor_parse(b)
+    }
+  } escape { _ -> fail InvalidWire }
+}

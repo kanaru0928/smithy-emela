@@ -1,0 +1,53 @@
+import BinaryStore
+import BinaryStoreTypes
+import XmlStore
+import XmlStoreTypes
+import Client.{TestServer, TestHttp, Response}
+import Std.Bytes
+import Std.Instant
+import Std.State
+import XmlEmela
+
+@test
+fn rpc_bytes() {
+  # Fixed map with a tag-1 double, raw byte string, key and array.
+  body = Bytes.hex("a46763726561746564c1fb3ff400000000000064646174614300ff80636b6579614164746167738261786179")
+  reply = Response(status: 200, headers: [("Smithy-Protocol", "rpc-v2-cbor")], body:)
+  server = TestServer(respond: |_, _| reply, sent: [])
+  config = BinaryStore.StoreClientConfig(endpoint: "https://example.test")
+  (packet, after) = State.run(server, || with TestHttp, BinaryStore.StoreClient(config:) {
+    store <- BinaryStore.Store
+    store.send(BinaryStoreTypes.Packet(key: "A", data: Bytes.hex("00ff80"),
+      created: Instant.from_unix_milliseconds(Int64.from_int(1250)), tags: ["x", "y"]))
+  })
+  assert(packet.data == Bytes.hex("00ff80"))
+  assert(Instant.to_unix_milliseconds(packet.created) == Int64.from_int(1250))
+  after.sent match {
+    [req] -> assert(req.body == body)
+    _ -> assert(False)
+  }
+}
+
+@test
+fn xml_fields() {
+  body = Bytes.encode_utf8("<Root xmlns=\"urn:packet\" key=\"A\"><data>AP+A</data><created>1970-01-01T00:00:01.250Z</created><Tag>x</Tag><Tag>y</Tag></Root>")
+  reply = Response(status: 200, headers: [], body:)
+  server = TestServer(respond: |_, _| reply, sent: [])
+  config = XmlStore.StoreClientConfig(endpoint: "https://example.test")
+  (packet, after) = State.run(server, || with TestHttp, XmlStore.StoreClient(config:) {
+    store <- XmlStore.Store
+    store.send(XmlStoreTypes.Packet(key: "A", data: Bytes.hex("00ff80"),
+      created: Instant.from_unix_milliseconds(Int64.from_int(1250)), tags: ["x", "y"]))
+  })
+  assert(packet.key == "A" && packet.tags == ["x", "y"])
+  assert(packet.data == Bytes.hex("00ff80"))
+  after.sent match {
+    [req] -> {
+      assert(req.headers == [("Content-Type", "application/xml")])
+      root = XmlEmela.parse_resolved(Bytes.decode_utf8(req.body).or(""), XmlEmela.Limits(4096, 8))
+      assert(root.name == XmlEmela.Name("urn:packet", "Root"))
+      assert(root.children.length() == 4)
+    }
+    _ -> assert(False)
+  }
+}

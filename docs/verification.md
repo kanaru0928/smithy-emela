@@ -84,3 +84,8 @@ HTTP テストはパスの符号化、送信回数、不正な入力、通信失
 `src/test/emela/verify.sh` はプロトコルごとに独立したプロジェクトを作り、固定の送信期待値と応答を使う。
 `catalog` は JSON の型変換、URL、ヘッダー、バイナリ、204 応答、同じ 400 のエラー識別を検証する。
 `json_ten` と `json_eleven` は AWS JSON の対象名、Content-Type、本文、成功と失敗を検証する。
+
+REST XML と AWS Query、EC2 Query は XML の包絡とエラー、RPC v2 CBOR はバイト列とプロトコルヘッダーを検証する。
+`store` では名前空間、属性、平坦化したリスト、CBOR の時刻タグを検査する。
+最後に Node.js のローカルサーバーで生成 SDK から送った blob と CBOR のバイト列を比較する。
+XML と CBOR の処理上限は本文 16 MiB、深さ 128 に固定している。

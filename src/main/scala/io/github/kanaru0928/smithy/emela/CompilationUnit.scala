@@ -14,7 +14,8 @@ private[emela] case class Field(
     default: Option[Node],
     enumValue: Option[String | Int],
     source: SourceLocation,
-    timestamp: Option[String]
+    timestamp: Option[String],
+    xml: XmlInfo
 )
 
 private[emela] case class DataType(
@@ -23,6 +24,8 @@ private[emela] case class DataType(
     kind: ShapeType,
     fields: Vector[Field],
     error: Boolean,
+    xml: XmlInfo,
+    queryError: Option[String],
     unknown: String = "Unknown"
 ):
   def declared: Boolean =
@@ -45,7 +48,10 @@ private[emela] case class CompilationUnit(
     operations: Vector[Operation],
     types: Vector[DataType],
     protocol: Option[String],
-    version: String
+    version: String,
+    namespace: Option[String],
+    noWrapping: Boolean,
+    queryCompatible: Boolean
 ):
   lazy val byId = types.map(t => t.id -> t).toMap
   def declarations = types.filter(_.declared)
