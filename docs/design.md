@@ -4,7 +4,9 @@ Smithy のサービス契約を Emela の `effect` として公開する。ア�
 
 完成条件は、通信仕様を含む Smithy モデルから Emela アプリケーションが呼び出せる HTTP クライアントを生成できること。生成した型・effect・handler を使い、リクエスト送信、応答の復号、エラー変換まで検証する。サーバーとモックの自動生成は対象外とする。
 
-対象は Smithy Build 1.75.1 と Emela 0.29.2。現状のプラグインは検出と実行のみ対応しており、以下は生成予定のコードと利用例を示す。
+対象は Smithy Build 1.75.1 と Emela 0.29.2。
+現在のプラグインは型とサービス契約の生成に対応している。
+HTTP クライアントは [7 プロトコル](generation.md#生成対象と設定) に対応している。
 
 | 実装時に確認すること | 参照先 |
 | --- | --- |
@@ -23,15 +25,73 @@ Smithy のサービス契約を Emela の `effect` として公開する。ア�
 | `smithy-emela` | Smithy Build プラグイン（JAR） | Scala のジェネレーター、生成仕様、検証用モデルとテスト |
 | `smithy-emela-runtime` | コア（Pome） | プロトコルの共通処理、認証情報を取得する Provider の契約。HTTP の送受信は汎用ライブラリに委譲する |
 | `aws-emela-runtime` | AWS ランタイム（Pome） | AWS の認証情報の自動探索、エンドポイント解決、リクエスト署名。コアに依存する |
-| 汎用 HTTP ライブラリ（名称未定） | 独立した Pome | HTTP のリクエストと応答、バイト列の送受信、実行環境ごとの通信実装。Smithy と AWS には依存しない |
+| `http-client-emela` | 独立した Pome | HTTP のリクエストと応答、バイト列の送受信、実行環境ごとの通信実装。Smithy と AWS には依存しない |
 
 サービス固有の型、操作、設定、ランタイムを呼び出すコードはプラグインが生成し、利用側のプロジェクトでコンパイルする。生成した SDK の実行時に Scala やプラグインの JAR は不要。
 
 コアから AWS ランタイムへの依存は持たせない。自作 API が restJson1 を使うだけで AWS の認証情報探索や署名を要求しない。生成コードが直接 import する Pome は、利用者のプロジェクトで直接依存に指定する。[Pome の依存規則](https://github.com/emela-lang/emela/blob/aa404b0/spec/language/04-modules.md) に従う。
 
+### 共通エラー
+
+契約だけを生成する場合も、各 SDK は [コアの共通型](https://github.com/kanaru0928/smithy-emela-runtime/blob/v0.1.0/src/lib.emel) を import する。
+コアは特定のサービスや AWS、汎用 HTTP ライブラリの型に依存しない。
+生成コードはコアの値ごとの変換関数を使い、リクエストの組み立てと応答の分解を行う。
+
+```emel
+pub enum ClientErrorKind {
+  Input
+  Auth
+  Transport
+  Decode(status: Int)
+  UnknownServiceError(status: Int, code: Option[String])
+}
+
+pub error ClientError(operation: String, kind: ClientErrorKind)
+```
+
+`operation` は Smithy の元の操作名（例は `GetUser`）とする。
+呼び出し側は `escape` でモデルエラーと `ClientError` を区別し、後者は `kind` をパターンマッチして処理する。
+[分類と保持する情報](http.md#応答と失敗)は各 SDK で共通とする。
+
 ### 認証
 
-認証情報の取得方法はサービス固有の ClientConfig に Provider として渡す。固定値、環境変数、利用者定義の Provider を提供し、AWS 向けには共有プロファイル、ECS、EC2 の IAM ロールを含む自動探索も提供する。取得した認証情報のリクエストへの適用や署名は SDK が担当する。認証不要のサービスでは Provider の指定を求めない。
+認証情報の取得にはコアの `Auth.Provider[T]` を使う。
+AWS の認証情報型は `aws-emela-runtime` が定義する。
+操作名が決まる前の `make_config` で取得に失敗すると `Auth.ConfigError` が返る。
+操作中の認証情報の適用や署名に失敗すると、その操作名を持つ `ClientError` の `Auth` が返る。
+
+HTTP Bearer 認証付きのサービスでは、生成モジュールの `make_config` に接続先と `Auth.Provider[String]` を渡す。
+設定生成時にトークンを一度取得し、空文字や改行は `Auth.ConfigError` とする。
+例えば `Catalog` の場合は次のように設定する。
+
+```emel
+import Catalog
+import SmithyEmelaRuntime.Auth
+
+pub fn configure(endpoint: String) {
+  Catalog.make_config(endpoint, Auth.environment("CATALOG_TOKEN"))
+}
+```
+
+操作実行時は設定を再利用し、`@auth([])` を指定した操作には認証ヘッダーを付けない。
+全操作が認証不要なら従来どおり接続先だけで設定を構築できる。
+AWS の認証情報取得と署名は [別パッケージの仕様](aws-emela-runtime.md) にまとめた。
+
+### AWS SigV4
+
+[固定モデル](aws-emela-runtime.md#受け入れテスト) から `operations` で対象を選択する。
+Lambda GetFunction、S3 ListObjectsV2、DynamoDB GetItem、Secrets Manager GetSecretValue、STS GetCallerIdentity、EC2 DescribeInstances、CloudWatch ListMetrics のみ対応する。
+DynamoDB は有効な `module`（例 `dynamo_db`）、CloudWatch は `protocol`（検証時は `smithy.protocols#rpcv2Cbor`）を明示する。
+S3 の構造体は `RestoreStatus`、列挙子は `OptionalObjectAttributesRestoreStatus` として生成する。
+HTTP ヘッダーには元の値 `RestoreStatus` を送る。
+DynamoDB はテーブル名を使用し、アカウント別の接続先解決が必要になる ARN は拒否する。
+STS はリージョン別の SigV4 を選択する。
+SigV4a 単独の操作や異なる認証方式の混在は生成時に診断する。
+
+署名する SDK では [ランタイムの利用例](https://github.com/kanaru0928/aws-emela-runtime/tree/410fe69fdaad049936c406bbd0d1fd8dd1e4d234/examples/consumer) と同様に、ローカルの `aws-emela-runtime` と `sigv4` を Pome の `[replace]` で指定する。
+`make_config(region, AwsRuntime.default_provider())` で認証情報を一度取得し、生成クライアントの外側で `Client.Http` と `Std.Clock.Clock` のハンドラーを開く。
+各操作は接続先と本文を確定し、送信直前に期限を確認して署名する。
+期限切れや署名失敗の場合は `ClientError` の `Auth` を返し、送信しない。
 
 ## 生成するモジュール
 
@@ -116,7 +176,7 @@ structure UserNotFound {
 
 ### 生成する型とサービス契約
 
-`user_service_types.emel` では、省略可能な `email` を `Option[String]` にする。例では通信やデコードの失敗を表すために、SDK ごとの型モジュールに `ClientError` を生成する。
+`user_service_types.emel` では、省略可能な `email` を `Option[String]` にする。例では通信やデコードの失敗を表すために、`SmithyEmelaRuntime` の共通エラー `ClientError` を使う。
 
 ```emel
 pub type User(id: String, name: String, email: Option[String])
@@ -124,13 +184,13 @@ pub type GetUserInput(id: String)
 pub type GetUserOutput(user: User)
 
 pub error UserNotFound(message: String)
-pub error ClientError(message: String)
 ```
 
 `user_service.emel` は、呼び出し側が必要とする操作とエラーを公開する。
 
 ```emel
-import UserServiceTypes.{GetUserInput, GetUserOutput, UserNotFound, ClientError}
+import SmithyEmelaRuntime.{ClientError}
+import UserServiceTypes.{GetUserInput, GetUserOutput, UserNotFound}
 
 pub effect UserService {
   suspend fn get_user(input: GetUserInput) -> GetUserOutput
@@ -142,7 +202,8 @@ pub effect UserService {
 
 ```emel
 import UserService.{UserService}
-import UserServiceTypes.{GetUserInput, UserNotFound, ClientError}
+import SmithyEmelaRuntime.{ClientError}
+import UserServiceTypes.{GetUserInput, UserNotFound}
 
 pub fn get_user_name(id: String) -> String
   fails UserNotFound | ClientError
@@ -155,11 +216,12 @@ pub fn get_user_name(id: String) -> String
 
 ### 本番とテストでの切り替え
 
-本番では、通信仕様に基づく `UserServiceClient` がリクエストの構築、送受信、デコード、エラー変換を担う。以下では汎用 HTTP ライブラリの JS 向け handler を仮に `FetchTransport` と呼ぶ。
+本番では、通信仕様に基づく `UserServiceClient` がリクエストの構築、送受信、デコード、エラー変換を担う。
+以下では `Client.Node` の `SystemHttp` を使う。
 
 ```emel
 config = UserServiceClientConfig(endpoint: "https://example.test/api")
-with FetchTransport, UserServiceClient(config: config) {
+with SystemHttp(max_request: 0, max_response: 1048576), UserServiceClient(config: config) {
   get_user_name("123")
 }
 ```

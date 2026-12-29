@@ -1,0 +1,28 @@
+import BinaryStore
+import BinaryStoreTypes
+import Catalog
+import CatalogTypes
+import Client.Node.{SystemHttp}
+import Std.Bytes
+import Std.Env.{Env, SystemEnv}
+import Std.Instant
+
+fn main() {
+  endpoint = with SystemEnv {
+    env <- Env
+    env.get("TEST_ENDPOINT").or("")
+  }
+  bytes = Bytes.hex("00ff80")
+  with SystemHttp(max_request: 4096, max_response: 4096) {
+    with Catalog.CatalogClient(config: Catalog.CatalogClientConfig(endpoint:)) {
+      catalog <- Catalog.Catalog
+      assert(catalog.transfer(CatalogTypes.Payload(data: bytes)).data == bytes)
+    }
+    with BinaryStore.StoreClient(config: BinaryStore.StoreClientConfig(endpoint:)) {
+      store <- BinaryStore.Store
+      result = store.send(BinaryStoreTypes.Packet(key: "A", data: bytes,
+        created: Instant.from_unix_milliseconds(Int64.from_int(1250)), tags: ["x", "y"]))
+      assert(result.data == bytes)
+    }
+  }
+}

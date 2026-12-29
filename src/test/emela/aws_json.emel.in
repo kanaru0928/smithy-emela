@@ -1,0 +1,18 @@
+
+@test
+fn aws_json() {
+  body = Bytes.encode_utf8("{\"user\":{\"id\":\"a+b\",\"name\":\"ok\"}}")
+  (result, server) = run_case(200, body, [])
+  assert(result == "ok")
+  server.sent match {
+    [req] -> {
+      assert(req.method == Request.Post && req.url == "https://example.test/api/")
+      assert(req.headers == [("Content-Type", "application/x-amz-json-Style"), ("X-Amz-Target", "UserService.GetUser")])
+      assert(req.body == Bytes.encode_utf8("{\"id\":\"a+b\"}"))
+    }
+    _ -> assert(False)
+  }
+  error_body = Bytes.encode_utf8("{\"__type\":\"example.users#UserNotFound\",\"message\":\"gone\"}")
+  (reason, _) = run_case(400, error_body, [])
+  assert(reason == "missing gone")
+}

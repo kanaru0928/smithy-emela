@@ -1,0 +1,66 @@
+import AwsRuntime
+import Client.{Response, TestHttp, TestServer}
+import SmithyEmelaRuntime.{ClientError}
+import SmithyEmelaRuntime.Auth
+import Std.Bytes
+import Std.Clock.{TestClock}
+import Std.Instant
+import Std.State
+import Sts.{AWSSecurityTokenServiceV20110615, AWSSecurityTokenServiceV20110615Client}
+import StsTypes.{GetCallerIdentityRequest}
+
+@test
+fn signed_identity() {
+  now = Instant.parse("2026-01-01T00:00:00.000Z")
+  end = Instant.parse("2026-01-01T00:00:01.000Z")
+  creds = AwsRuntime.credentials("EXAMPLE", "secret", Some("session"), Some(end))
+  config = Sts.make_config("us-east-1", Auth.fixed(creds))
+  reply = Response(
+    status: 200,
+    headers: [],
+    body: Bytes.encode_utf8(
+      "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>123</Account></GetCallerIdentityResult></GetCallerIdentityResponse>",
+    ),
+  )
+  server = TestServer(respond: |_, _| reply, sent: [])
+  (_, after) = State.run(
+    server,
+    || with TestHttp {
+      _ = State.run(
+        now,
+        || with TestClock, AWSSecurityTokenServiceV20110615Client(config:) {
+          client <- AWSSecurityTokenServiceV20110615
+          assert client.get_caller_identity(GetCallerIdentityRequest()).account == Some("123")
+        },
+      )
+      _ = State.run(
+        end,
+        || with TestClock, AWSSecurityTokenServiceV20110615Client(config:) {
+          client <- AWSSecurityTokenServiceV20110615
+          rejected = {
+            _ = client.get_caller_identity(GetCallerIdentityRequest())
+            False
+          } escape {
+            ClientError("GetCallerIdentity", SmithyEmelaRuntime.Auth) -> True
+          }
+          assert rejected
+        },
+      )
+    },
+  )
+  after.sent match {
+    [req] -> {
+      endpoint = AwsRuntime.resolve(
+        "com.amazonaws.sts#AWSSecurityTokenServiceV20110615",
+        "us-east-1",
+        [],
+      )
+      assert req.url == "https://sts.us-east-1.amazonaws.com/"
+      assert req.body == Bytes.encode_utf8("Action=GetCallerIdentity&Version=2011-06-15")
+      headers = [("Content-Type", "application/x-www-form-urlencoded")]
+      assert req.headers
+        == AwsRuntime.sign(creds, endpoint, now, "POST", req.url, headers, req.body)
+    }
+    _ -> assert False
+  }
+}

@@ -1,0 +1,134 @@
+import Catalog.{Catalog, CatalogClient, CatalogClientConfig}
+import CatalogTypes.{Item, Name, UpdateInput, Payload, Missing, Invalid}
+import Client.{TestServer, TestHttp, Response}
+import SmithyEmelaRuntime.{ClientError, Input, Decode}
+import Std.Bytes
+import Std.Dynamic
+import Std.Instant
+import Std.Json
+import Std.Map
+import Std.State
+
+fn config() { CatalogClientConfig(endpoint: "https://example.test/api/") }
+
+fn sample() {
+  item = Item(
+    title: Name(value: "new"), state: Some(CatalogTypes.State.Active),
+    priority: Some(CatalogTypes.Priority.High), choice: Some(CatalogTypes.Choice.Empty),
+    count: 7, tiny: Some(-128), short_value: Some(32767), serial: None,
+    price: None, created: Some(Instant.from_unix_milliseconds(Int64.from_int(1250))),
+    data: Some(Bytes.hex("0102")), entries: Some([None, Some("x")]),
+    options: Some(Map.from_list([("zero", None)])), details: Some(Dynamic.Null),
+  )
+  UpdateInput(
+    key: "a/b c", tags: Some(["a+b", "b c"]),
+    extra: Some(Map.from_list([("z", "/"), ("tag", "skip"), ("fixed", "skip"), ("a", "1")])),
+    dates: Some([Instant.from_unix_milliseconds(Int64.from_int(0))]),
+    labels: Some(["a,b", "c"]), metadata: Some(Map.from_list([("id", "one")])), item:,
+  )
+}
+
+fn run_update(input: UpdateInput, status: Int, text: String, headers: List[(String, String)]) {
+  reply = Response(status:, headers:, body: Bytes.encode_utf8(text))
+  server = TestServer(respond: |_, _| reply, sent: [])
+  State.run(server, || with TestHttp, CatalogClient(config: config()) {
+    service <- Catalog
+    {
+      result = service.update(input)
+      item = result.item
+      assert(result.status == Some(201))
+      assert(result.dates == input.dates)
+      assert(result.labels == Some(["one", "two,three"]))
+      assert(result.metadata == Some(Map.from_list([("id", "ok")])))
+      assert(item.title.value == "done")
+      assert(item.count == 42)
+      assert(item.entries == Some([None, Some("y")]))
+      assert(item.details == Some(Dynamic.Null))
+      assert(item.options == Some(Map.from_list([("zero", None)])))
+      assert(item.data == Some(Bytes.hex("0102")))
+      assert(item.created == Some(Instant.from_unix_milliseconds(Int64.from_int(1250))))
+      assert(Option.map(item.price, Float.to_string) == Some("Infinity"))
+      assert(Option.map(item.serial, Int64.to_string) == Some("9007199254740993"))
+      item.state match {
+        Some(CatalogTypes.State.Unknown("later")) -> ()
+        _ -> assert(False)
+      }
+      item.choice match {
+        Some(CatalogTypes.Choice.Unknown("other", Dynamic.Text("kept"))) -> ()
+        _ -> assert(False)
+      }
+      "ok"
+    } escape {
+      Missing(message) -> "missing #{message}"
+      Invalid(message) -> "invalid #{message}"
+      ClientError(_, Input) -> "input"
+      ClientError(_, Decode(status: code)) -> "decode #{code}"
+      ClientError(_, _) -> "unexpected"
+    }
+  })
+}
+
+@test
+fn bindings() {
+  text = """
+    {"item":{"display":"done","entries":[null,"y"],"details":null,"state":"later","choice":{"other":"kept"},"created":1.25,"data":"AQI=","price":"Infinity","options":{"zero":null},"serial":9007199254740993}}
+    """
+  (result, server) = run_update(sample(), 201, text, [("X-Dates", "Thu, 01 Jan 1970 00:00:00 GMT"), ("X-Labels", "one, \"two,three\""), ("x-meta-id", "ok")])
+  assert(result == "ok")
+  expected = """
+    {"item":{"display":"new","state":"on","priority":10,"choice":{"empty":{}},"count":7,"tiny":-128,"shortValue":32767,"created":1.25,"data":"AQI=","entries":[null,"x"],"options":{"zero":null},"details":null}}
+    """
+  server.sent match {
+    [req] -> {
+      assert(req.url == "https://example.test/api/items/a/b%20c?fixed=yes&tag=a%2Bb&tag=b%20c&a=1&z=%2F")
+      assert(req.headers == [("Content-Type", "application/json"), ("x-dates", "Thu, 01 Jan 1970 00:00:00 GMT"), ("x-labels", "\"a,b\", c"), ("x-meta-id", "one")])
+      assert(Json.parse(Bytes.decode_utf8(req.body).or("")) == Json.parse(expected))
+    }
+    _ -> assert(False)
+  }
+}
+
+@test
+fn validation() {
+  input = sample()
+  bad = Item(tiny: Some(128), ..input.item)
+  List.each([
+    UpdateInput(item: bad, ..input),
+    UpdateInput(labels: Some(["bad\r\nvalue"]), ..input),
+    UpdateInput(key: "x/../y", ..input),
+  ], |value| {
+    (reason, server) = run_update(value, 200, "", [])
+    assert(reason == "input" && server.sent.length() == 0)
+  })
+  List.each(["\"choice\":{}", "\"choice\":{\"text\":\"a\",\"empty\":{}}", "\"tiny\":-129", "\"shortValue\":32768", "\"count\":2147483648", "\"created\":1.0001"], |bad_field| {
+    (reason, _) = run_update(input, 200, "{\"item\":{\"display\":\"x\",#{bad_field}}}", [])
+    assert(reason == "decode 200")
+  })
+}
+
+@test
+fn same_status_errors() {
+  body = "{\"__type\":\"Missing\",\"code\":\"Invalid\",\"message\":\"x\"}"
+  (a, _) = run_update(sample(), 400, body, [])
+  (b, _) = run_update(sample(), 400, body, [("X-Amzn-Errortype", "Invalid")])
+  assert(a == "missing x" && b == "invalid x")
+}
+
+@test
+fn binary_and_unit() {
+  bytes = Bytes.hex("00ff80")
+  server = TestServer(
+    respond: |_, i| if i == 0 { Response(status: 200, headers: [], body: bytes) }
+      else { Response(status: 204, headers: [], body: Bytes.empty()) },
+    sent: [],
+  )
+  (_, after) = State.run(server, || with TestHttp, CatalogClient(config: config()) {
+    service <- Catalog
+    assert(service.transfer(Payload(data: bytes)).data == bytes)
+    service.remove()
+  })
+  after.sent match {
+    [first, last] -> assert(first.body == bytes && last.body == Bytes.empty())
+    _ -> assert(False)
+  }
+}

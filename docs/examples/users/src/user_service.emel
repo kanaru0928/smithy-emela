@@ -1,4 +1,5 @@
-import UserServiceTypes.{GetUserInput, GetUserOutput, UserNotFound, ClientError}
+import SmithyEmelaRuntime.{ClientError}
+import UserServiceTypes.{GetUserInput, GetUserOutput, UserNotFound}
 
 pub effect UserService {
   suspend fn get_user(input: GetUserInput) -> GetUserOutput

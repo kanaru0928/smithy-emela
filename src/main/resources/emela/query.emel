@@ -1,0 +1,32 @@
+fn query_pairs(prefix: String, value: Dynamic.Dynamic, shape: XmlShape, flat: Bool, ec2: Bool) -> List[(String, String)] fails InvalidWire {
+  shape match {
+    RecordFields(fields) -> query_fields(prefix, value, fields, ec2)
+    ChoiceFields(fields) -> query_fields(prefix, value, fields, ec2)
+    SequenceField(entry) -> {
+      items = wire_items(value)
+      stem = if flat || ec2 { prefix } else { "#{prefix}.#{entry.local}" }
+      if !ec2 && List.is_empty(items) { [(prefix, "")] } else {
+        List.flat_map(List.enumerate(items), |(i, v)| query_pairs("#{stem}.#{i + 1}", v, entry.shape(), False, ec2))
+      }
+    }
+    DictionaryFields(k, v) -> {
+      stem = if flat { prefix } else { "#{prefix}.entry" }
+      List.flat_map(List.enumerate(Map.to_list(wire_fields(value))), |(i, pair)| {
+        (key, item) = pair
+        path = "#{stem}.#{i + 1}"
+        [("#{path}.#{k.local}", key), ..query_pairs("#{path}.#{v.local}", item, v.shape(), False, ec2)]
+      })
+    }
+    _ -> [(prefix, wire_text(value))]
+  }
+}
+
+fn query_fields(prefix: String, value: Dynamic.Dynamic, fields: List[XmlField], ec2: Bool) -> List[(String, String)] fails InvalidWire {
+  List.flat_map(fields, |f| wire_key(value, f.key) match {
+    None -> []
+    Some(v) -> {
+      path = if prefix == "" { f.local } else { "#{prefix}.#{f.local}" }
+      query_pairs(path, v, f.shape(), f.flat, ec2)
+    }
+  })
+}

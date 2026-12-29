@@ -1,66 +1,114 @@
-import Std.Http.{TestHttp, TestServer}
+import Client.{ConnectionFailed, Response, TestHttp, TestServer}
+import SmithyEmelaRuntime.{ClientError, Input, Transport, Decode, UnknownServiceError}
+import Std.Bytes
 import Std.Http.Request.{Get}
-import Std.Http.Response.{Response}
 import Std.State
 import UserService.{UserService, UserServiceClient, UserServiceClientConfig}
-import UserServiceTypes.{GetUserInput, ClientError, UserNotFound}
+import UserServiceTypes.{GetUserInput, UserNotFound}
 
-fn fetch(id: String) -> String fails ClientError | UserNotFound uses { UserService } {
+fn fetch(id: String) -> String uses { UserService } {
   users <- UserService
-  users.get_user(GetUserInput(id: id)).user.name
-}
-
-fn run_case(id: String, reply: Option[Response]) -> (String, TestServer) {
-  config = UserServiceClientConfig(endpoint: "https://example.test/api/")
-  server = TestServer(respond: |_, _| reply, sent: [])
-  State.run(server, || with TestHttp, UserServiceClient(config: config) {
-    fetch(id) escape {
-      UserNotFound(message) -> "missing:#{message}"
-      ClientError(_) -> "client-error"
+  {
+    user = users.get_user(GetUserInput(id: id)).user
+    assert(user.id == id)
+    assert(user.email == None)
+    user.name
+  } escape {
+    UserNotFound(message) -> "missing:#{message}"
+    ClientError(operation:, kind:) -> {
+      assert(operation == "GetUser")
+      kind match {
+        Input -> "input"
+        Transport -> "transport"
+        Decode(status:) -> "decode:#{status}"
+        UnknownServiceError(status:, code:) -> "#{status}:#{Option.or(code, "-")}"
+        _ -> "unexpected"
+      }
     }
-  })
+  }
 }
 
-@test
-fn success_http() {
-  body = "{\"user\":{\"id\":\"a/b c\",\"name\":\"Kanaru\"}}"
-  (name, server) = run_case("a/b c", Some(Response.new(200, body)))
-  assert(name == "Kanaru")
+fn run_case(endpoint: String, id: String, reply: Option[Response]) -> (String, TestServer) {
+  config = UserServiceClientConfig(endpoint:)
+  server = TestServer(
+    respond: |_, _| Option.or_fail(reply, ConnectionFailed(message: "offline")),
+    sent: [],
+  )
+  State.run(server, || with TestHttp, UserServiceClient(config: config) { fetch(id) })
+}
+
+fn check_reply(reply: Option[Response], expected: String) {
+  (result, server) = run_case("https://example.test/api/", "a/b c", reply)
+  assert(result == expected)
   assert(server.sent.length() == 1)
   server.sent.head() match {
     Some(req) -> {
       assert(req.method == Get)
       assert(req.url == "https://example.test/api/users/a%2Fb%20c")
-      assert(req.body == "")
+      assert(req.body == Bytes.empty())
     }
     None -> assert(False)
   }
 }
 
+fn response(status: Int, text: String) {
+  Response(status:, headers: [], body: Bytes.encode_utf8(text))
+}
+
+@test
+fn success_http() {
+  body = "{\"user\":{\"id\":\"a/b c\",\"name\":\"Kanaru\"}}"
+  check_reply(Some(response(200, body)), "Kanaru")
+}
+
 @test
 fn missing_http() {
-  res = Response.new(404, "{\"message\":\"missing\"}")
-    .add_header("x-amzn-errortype", "example.users#UserNotFound:details")
-  (result, _) = run_case("123", Some(res))
-  assert(result == "missing:missing")
+  headers = [("x-amzn-errortype", "example.users#UserNotFound:details")]
+  body = "{\"message\":\"missing\"}"
+  check_reply(Some(Response(headers:, ..response(404, body))), "missing:missing")
+  check_reply(Some(Response(headers:, ..response(404, "{}"))), "decode:404")
+  check_reply(Some(Response(headers:, ..response(404, "<html>"))), "decode:404")
+  check_reply(Some(response(404, body)), "404:-")
+  check_reply(Some(response(400, "{\"code\":\"UserNotFound\",\"message\":\"x\"}")), "missing:x")
+}
+
+@test
+fn unknown_service_error() {
+  body = "{\"__type\":\"example#NewError:detail\",\"code\":\"UserNotFound\"}"
+  check_reply(Some(response(400, body)), "400:NewError")
+  check_reply(Some(response(503, "<html>")), "503:-")
+}
+
+@test
+fn error_identifier_priority() {
+  body = "{\"__type\":\"UserNotFound\",\"message\":\"missing\"}"
+  headers = [("X-Amzn-Errortype", "example#Other:detail")]
+  check_reply(Some(Response(headers:, ..response(404, body))), "404:Other")
+  empty = [("X-Amzn-Errortype", "")]
+  check_reply(Some(Response(headers: empty, ..response(404, body))), "missing:missing")
+  fallback = "{\"__type\":42,\"code\":\"UserNotFound\",\"message\":\"missing\"}"
+  check_reply(Some(response(400, fallback)), "missing:missing")
 }
 
 @test
 fn invalid_response() {
-  (result, _) = run_case("123", Some(Response.new(200, "{}")))
-  assert(result == "client-error")
+  check_reply(Some(response(200, "{}")), "decode:200")
+  check_reply(Some(response(200, "{")), "decode:200")
+  body = Bytes.from_list([255]).or(Bytes.empty())
+  check_reply(Some(Response(status: 200, headers: [], body:)), "decode:200")
 }
 
 @test
 fn transport_failure() {
-  (result, server) = run_case("123", None)
-  assert(result == "client-error")
-  assert(server.sent.length() == 1)
+  check_reply(None, "transport")
 }
 
 @test
-fn empty_label() {
-  (result, server) = run_case("", None)
-  assert(result == "client-error")
+fn invalid_input() {
+  (result, server) = run_case("https://example.test", "", None)
+  assert(result == "input")
   assert(server.sent.length() == 0)
+  (bad, other) = run_case("invalid", "123", None)
+  assert(bad == "input")
+  assert(other.sent.length() == 0)
 }

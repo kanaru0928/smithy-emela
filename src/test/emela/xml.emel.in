@@ -1,0 +1,31 @@
+
+@test
+fn xml_protocol() {
+  mode = "Style"
+  user = "<user><id>a+b</id><name>ok</name></user>"
+  text = mode match {
+    "aws" -> "<GetUserResponse><GetUserResult>#{user}</GetUserResult></GetUserResponse>"
+    "ec2" -> "<GetUserResponse>#{user}</GetUserResponse>"
+    _ -> "<GetUserOutput>#{user}</GetUserOutput>"
+  }
+  (result, server) = run_case(200, Bytes.encode_utf8(text), [])
+  assert(result == "ok")
+  server.sent match {
+    [req] where mode == "rest" -> {
+      assert(req.method == Request.Get && req.url == "https://example.test/api/users/a%2Bb")
+      assert(req.headers == [] && req.body == Bytes.empty())
+    }
+    [req] -> {
+      assert(req.method == Request.Post && req.url == "https://example.test/api/")
+      assert(req.headers == [("Content-Type", "application/x-www-form-urlencoded")])
+      key = if mode == "aws" { "id" } else { "Id" }
+      assert(req.body == Bytes.encode_utf8("Action=GetUser&Version=2026-01-01&#{key}=a%2Bb"))
+    }
+    _ -> assert(False)
+  }
+  err = "<Error><Code>UserNotFound</Code><message>gone</message></Error>"
+  envelope = if mode == "ec2" { "<Response><Errors>#{err}</Errors></Response>" }
+    else { "<ErrorResponse>#{err}</ErrorResponse>" }
+  (reason, _) = run_case(400, Bytes.encode_utf8(envelope), [])
+  assert(reason == "missing gone")
+}

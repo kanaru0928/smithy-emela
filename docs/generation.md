@@ -1,6 +1,7 @@
 # モデルから Emela ソースへの変換
 
-[設計の概要](design.md) の `GetUser` を基準に、生成処理の入出力とテストで観測する振る舞いを定義する。以下は実装予定の仕様であり、現在のプラグインはまだファイルを生成しない。
+[設計の概要](design.md) の `GetUser` を基準に、生成処理の入出力とテストで観測する振る舞いを定義する。
+クライアント生成のうち、現在は [7 プロトコル](generation.md#生成対象と設定) に対応する。
 
 ## プラグインの境界
 
@@ -21,22 +22,24 @@
 }
 ```
 
-設定は JSON オブジェクト。次の 3 キー以外、空文字列、null、文字列以外は診断する。
+設定は JSON オブジェクト。
+以下のキーだけを受け付け、`operations` 以外の値には空でない文字列を指定する。
 
 | キー | 省略時 | 指定時 |
 | --- | --- | --- |
 | `service` | 診断。空モデルと空設定の組み合わせだけは既存の検出テスト用に出力 0 件で成功 | namespace を含む service ID。未定義・別の shape 種別・不正な ID は診断 |
 | `protocol` | サービスが宣言したプロトコルから選ぶ | 下記の 7 種類からプロトコルの shape ID を指定する。モデルにプロトコル宣言があれば、その中に指定値が必要 |
+| `operations` | resource 経由を含む全操作 | サービス内の完全な操作 ID の配列。空配列や重複は不可。例は `["example.users#GetUser"]` |
 | `module` | サービス名からファイル名を生成 | 出力ファイルの共通部分だけを指定。下記の規則に従う |
 
 | モデルと設定 | 結果 |
 | --- | --- |
 | 宣言なし、protocol 指定なし | 型と effect のみ。HTTP trait だけから通信形式を推測しない |
-| 対応プロトコルを 1 件だけ宣言、または宣言なしで対応プロトコルを明示 | 型、effect、設定型、HTTP handler を生成。選択したプロトコルの要件に従って全操作を検査 |
+| 対応プロトコルを 1 件だけ宣言、または宣言なしで対応プロトコルを明示 | 型、effect、設定型、HTTP handler を生成。選択した操作だけを検査し、操作 ID 順に生成 |
 | 複数宣言 | protocol 指定を必須とし、宣言済みの対応プロトコル を選択したときだけクライアントを生成 |
 | 未対応プロトコルのみ、未知の指定、宣言との不一致 | service ID と対象プロトコルを示して停止。契約だけの生成に切り替えない |
 
-完成条件に含めるプロトコルは `aws.protocols#restJson1`、`aws.protocols#restXml`、`aws.protocols#awsJson1_0`、`aws.protocols#awsJson1_1`、`aws.protocols#awsQuery`、`aws.protocols#ec2Query`、`smithy.protocols#rpcv2Cbor`。REST の URI とメソッドの規則を RPC に適用しない。
+生成できるプロトコルは `aws.protocols#restJson1`、`aws.protocols#restXml`、`aws.protocols#awsJson1_0`、`aws.protocols#awsJson1_1`、`aws.protocols#awsQuery`、`aws.protocols#ec2Query`、`smithy.protocols#rpcv2Cbor`。REST の URI とメソッドの規則を RPC に適用しない。
 
 プロトコル宣言は組み立て済みモデル上の protocolDefinition trait を持つ trait から取得する。モデルで参照される外部 trait の定義は Smithy Build 側で解決しておく。明示指定はプロトコル宣言のない既存モデルに通信形式を指定する手段で、モデル自体を書き換えない。
 
@@ -92,6 +95,18 @@ pub fn configs() -> (UserService.UserServiceClientConfig, AdminUsers.UserService
 | `example.users#GetUser` | 入出力 ID、`UserNotFound`、操作名の変換 | `suspend fn get_user(input: GetUserInput) -> GetUserOutput` と `fails` |
 | `example.users#UserService` | サービス名から 2 ファイルのパスを決定 | `user_service.emel`、`user_service_types.emel` |
 
+### 操作のエラー
+
+操作固有とサービス共通のモデルエラーを shape ID で重複排除し、ID の昇順に `fails` に並べる。
+最後にコアから import した `ClientError` を一度だけ加える。
+モデルエラーがない操作も `fails ClientError` とする。
+契約だけを生成する場合も同じ規則を使う。
+
+型モジュールにはモデルの `@error` を個別の `pub error` として出力する。
+コアの `ClientError` と `ClientErrorKind` は外部参照として扱い、生成補助名の採番対象に含めない。
+モデルに同名の型がある場合は既存のモジュール修飾規則で区別する。
+HTTP handler は [応答と失敗](http.md#応答と失敗) の照合に元のエラー shape 名を使い、`ClientError.operation` には変換前の操作名を渡す。
+
 ## 省略可能性
 
 [NullableIndex.isMemberNullable](https://github.com/smithy-lang/smithy/blob/1.75.1/smithy-model/src/main/java/software/amazon/smithy/model/knowledge/NullableIndex.java) に `CheckMode.CLIENT` を指定する。構造体とコレクションの各位置で一度だけ判定し、同じ位置を二重に Option で包まない。
@@ -125,7 +140,10 @@ pub type GetUserInput(id: UserId)
 
 ## 型と命名の規則
 
-以下を出力 API とする。標準の単純型は直接対応付け、モデル側で定義された単純型には上記の専用型を使う。
+標準の単純型は直接対応付け、モデル側で定義された単純型には原則として上記の専用型を使う。
+ただし、サービスの `rename` と名前変換を適用した結果が対応する組み込み型の名前と一致するときは、その型を直接使う。
+例えば `string String` は `String`、`boolean Bool` は `Bool` になる。
+`string Bool` のように対応先と異なる標準型名との衝突は診断する。
 
 | Smithy | Emela | 変換時の注意 |
 | --- | --- | --- |
@@ -149,8 +167,12 @@ pub type GetUserInput(id: UserId)
 
 1. 選択したサービスでの Smithy 名を取得してから表記を変換する。エラー判別子、メンバーの通信名、列挙値には生成名を使わない。
 2. Emela の予約語と重なるフィールド・関数には `_value` を付ける。例は `type` → `type_value`。小文字がない型名は `Type` を末尾に付ける。先頭が数字の型名には `Type`、値名には `value_` を付ける。モジュール名が無効なら有効な module 指定を求める。
-3. 名前を確定する前に、生成補助名（ClientError、各 enum の未知値用 Unknown、各サービスの Client と ClientConfig）を予約する。モデル側の同じ宣言スコープで補助名と衝突する場合、補助名の末尾に 2 から順に空いている最小の数を付け、すべての参照に反映する。別モジュールの型名が重なる場合は修飾参照を使う。
-4. その他の変換後の重複、空の識別子、無効な識別子は生成前の診断とする。文字列リテラル内の引用符、バックスラッシュ、改行、補間開始記号は Emela の構文に従ってエスケープする。
+3. 名前を確定する前に、生成補助名（各 enum の未知値用 Unknown、各サービスの Client と ClientConfig）を予約する。モデル側の同じ宣言スコープで補助名と衝突する場合、補助名の末尾に 2 から順に空いている最小の数を付け、すべての参照に反映する。別モジュールの型名が重なる場合は修飾参照を使う。
+   例えばモデルに `ClientError` がある場合は型モジュールで修飾し、ランタイムの共通エラーと区別する。
+4. 同じ型モジュールのコンストラクターと衝突する列挙子には、所属する enum、intEnum、union の型名を先頭に付ける。
+   その名前も使用済みなら末尾に 2 から順に空いている最小の数を付ける。
+   通信値は変更しない。
+5. その他の変換後の重複、空の識別子、無効な識別子は生成前の診断とする。文字列リテラル内の引用符、バックスラッシュ、改行、補間開始記号は Emela の構文に従ってエスケープする。
 
 ## 同じ名前の型を区別する方法
 

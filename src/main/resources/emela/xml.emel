@@ -1,0 +1,180 @@
+type XmlField(
+  key: String,
+  local: String,
+  uri: Option[String],
+  attribute: Bool,
+  flat: Bool,
+  shape: fn() -> XmlShape,
+)
+
+enum XmlShape {
+  RecordFields(List[XmlField])
+  ChoiceFields(List[XmlField])
+  SequenceField(XmlField)
+  DictionaryFields(XmlField, XmlField)
+  ScalarText
+  ScalarNumber
+  ScalarBool
+  ScalarFloat
+}
+
+fn xml_limits() {
+  XmlEmela.Limits(max_bytes: 16777216, max_depth: 128)
+}
+
+fn xml_parse(body: Bytes.Bytes) {
+  if Bytes.size(body) > 16777216 { fail InvalidWire }
+  XmlEmela.parse_resolved(Option.or_fail(Bytes.decode_utf8(body), InvalidWire), xml_limits())
+}
+
+fn xml_text(node: XmlEmela.ResolvedElement) {
+  String.concat(List.map(node.children, |part| part match {
+    XmlEmela.ResolvedText(text) -> text
+    _ -> fail InvalidWire
+  }))
+}
+
+fn xml_children(node: XmlEmela.ResolvedElement) {
+  List.filter_map(node.children, |part| part match {
+    XmlEmela.ResolvedChild(child) -> Some(child)
+    XmlEmela.ResolvedText(text) where String.trim(text) == "" -> None
+    _ -> fail InvalidWire
+  })
+}
+
+fn xml_scalar(text: String, shape: XmlShape) {
+  shape match {
+    ScalarText -> Dynamic.Text(text)
+    ScalarBool -> Dynamic.Bool(Dynamic.bool(Json.parse(text)))
+    ScalarNumber -> Dynamic.Number(Number.parse(text))
+    ScalarFloat -> Number.parse(text) match {
+      n -> Dynamic.Number(n)
+    } escape { _ -> Dynamic.Text(text) }
+    _ -> fail InvalidWire
+  }
+}
+
+fn xml_one(nodes: List[XmlEmela.ResolvedElement]) {
+  nodes match {
+    [node] -> node
+    _ -> fail InvalidWire
+  }
+}
+
+fn xml_name(field: XmlField, inherited: String) {
+  XmlEmela.Name(Option.or(field.uri, inherited), field.local)
+}
+
+fn xml_match(parent: XmlEmela.ResolvedElement, field: XmlField) {
+  RestXml.children(parent, field.local, field.uri)
+}
+
+fn xml_pairs(nodes: List[XmlEmela.ResolvedElement], key: XmlField, val: XmlField) -> Dynamic.Dynamic fails InvalidWire {
+  {
+    pairs = List.map(nodes, |entry| {
+      name = xml_text(xml_one(xml_match(entry, key)))
+      item = xml_read(xml_one(xml_match(entry, val)), val.shape())
+      (name, item)
+    })
+    if Map.size(Map.from_list(pairs)) != List.length(pairs) { fail InvalidWire }
+    Dynamic.object(pairs)
+  } escape { _ -> fail InvalidWire }
+}
+
+fn xml_read_field(node: XmlEmela.ResolvedElement, field: XmlField) -> Option[Dynamic.Dynamic] fails InvalidWire {
+  {
+    shape = field.shape()
+    if field.attribute {
+      Option.map(Map.get(node.attributes, xml_name(field, "")), |text| xml_scalar(text, shape))
+    } else {
+      nodes = xml_match(node, field)
+      if List.is_empty(nodes) { None } else {
+        Some(shape match {
+          SequenceField(entry) where field.flat -> Dynamic.Items(List.map(nodes, |n| xml_read(n, entry.shape())))
+          DictionaryFields(k, v) where field.flat -> xml_pairs(nodes, k, v)
+          _ -> xml_read(xml_one(nodes), shape)
+        })
+      }
+    }
+  } escape { _ -> fail InvalidWire }
+}
+
+fn xml_read(node: XmlEmela.ResolvedElement, shape: XmlShape) -> Dynamic.Dynamic fails InvalidWire {
+  {
+    shape match {
+      RecordFields(fields) -> {
+        _ = xml_children(node)
+        Dynamic.object(List.filter_map(fields, |f| Option.map(xml_read_field(node, f), |v| (f.key, v))))
+      }
+      ChoiceFields(fields) -> {
+        child = xml_one(xml_children(node))
+        List.find(fields, |f| f.local == child.name.local) match {
+          Some(f) -> Dynamic.object([(f.key, xml_read(child, f.shape()))])
+          None -> Dynamic.object([(child.name.local, Dynamic.Binary(Bytes.encode_utf8(XmlEmela.write(child, xml_limits()))))])
+        }
+      }
+      SequenceField(entry) -> Dynamic.Items(List.map(xml_match(node, entry), |n| xml_read(n, entry.shape())))
+      DictionaryFields(k, v) -> xml_pairs(RestXml.children(node, "entry", None), k, v)
+      _ -> xml_scalar(xml_text(node), shape)
+    }
+  } escape { _ -> fail InvalidWire }
+}
+
+fn xml_emit_fields(fields: List[XmlField], value: Dynamic.Dynamic, uri: String) -> List[XmlEmela.ResolvedNode] fails InvalidWire {
+  List.flat_map(fields, |f| wire_key(value, f.key) match {
+    None -> []
+    Some(_) where f.attribute -> []
+    Some(v) -> {
+      name = xml_name(f, uri)
+      shape = f.shape()
+      shape match {
+        SequenceField(entry) where f.flat -> List.map(wire_items(v), |item| xml_emit(name, item, entry.shape()))
+        DictionaryFields(k, val) where f.flat -> xml_entries(name, v, k, val)
+        _ -> [xml_emit(name, v, shape)]
+      }
+    }
+  })
+}
+
+fn xml_entries(name: XmlEmela.Name, value: Dynamic.Dynamic, k: XmlField, v: XmlField) -> List[XmlEmela.ResolvedNode] fails InvalidWire {
+  List.map(Map.to_list(wire_fields(value)), |(key, item)| {
+    children = [xml_emit(xml_name(k, name.uri), Dynamic.Text(key), k.shape()), xml_emit(xml_name(v, name.uri), item, v.shape())]
+    XmlEmela.ResolvedChild(XmlEmela.ResolvedElement(name, Map.empty(), children))
+  })
+}
+
+fn xml_emit(name: XmlEmela.Name, value: Dynamic.Dynamic, shape: XmlShape) -> XmlEmela.ResolvedNode fails InvalidWire {
+  {
+    attrs = shape match {
+      RecordFields(fields) -> Map.from_list(List.filter_map(fields, |f| {
+        if f.attribute { Option.map(wire_key(value, f.key), |v| (xml_name(f, ""), wire_text(v))) } else { None }
+      }))
+      _ -> Map.empty()
+    }
+    children = shape match {
+      RecordFields(fields) -> xml_emit_fields(fields, value, name.uri)
+      ChoiceFields(fields) -> {
+        (tag, item) = wire_variant(value)
+        List.find(fields, |f| f.key == tag) match {
+          Some(f) -> [xml_emit(xml_name(f, name.uri), item, f.shape())]
+          None -> {
+            raw = xml_parse(Dynamic.bytes(item))
+            if raw.name.local != tag { fail InvalidWire }
+            [XmlEmela.ResolvedChild(raw)]
+          }
+        }
+      }
+      SequenceField(entry) -> List.map(wire_items(value), |item| xml_emit(xml_name(entry, name.uri), item, entry.shape()))
+      DictionaryFields(k, v) -> xml_entries(XmlEmela.Name(name.uri, "entry"), value, k, v)
+      _ -> [XmlEmela.ResolvedText(wire_text(value))]
+    }
+    XmlEmela.ResolvedChild(XmlEmela.ResolvedElement(name, attrs, children))
+  } escape { _ -> fail InvalidWire }
+}
+
+fn xml_body(name: XmlEmela.Name, value: Dynamic.Dynamic, shape: XmlShape) {
+  xml_emit(name, value, shape) match {
+    XmlEmela.ResolvedChild(root) -> Bytes.encode_utf8(XmlEmela.write(root, xml_limits()))
+    _ -> fail InvalidWire
+  }
+}

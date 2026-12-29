@@ -4,9 +4,10 @@
 
 ## 今すぐ実行できる例
 
-リポジトリルートで Emela 0.29.2 と Node.js を使う。プラグインの実装や実サーバーは不要。
+リポジトリルートで Emela 0.29.2 と Node.js を使う。
 
 ```sh
+(cd docs/examples/users && emela pome install)
 emela check docs/examples/users
 emela test docs/examples/users
 ```
@@ -17,10 +18,12 @@ emela test docs/examples/users
 | [http.smithy](examples/users/http.smithy) | HTTP 生成用に同じモデルを拡張した別入力。上のファイルと同時に読み込まない |
 | [src/user_service_types.emel](examples/users/src/user_service_types.emel) | 入出力型、User、エラー型の宣言例 |
 | [src/user_service.emel](examples/users/src/user_service.emel) | 生成する effect の見本 |
-| [src/main.emel](examples/users/src/main.emel) | アプリケーションと利用者が用意した 2 つのモック。生成対象外 |
+| [src/main.emel](examples/users/src/main.emel) | アプリケーションと利用者が用意した 3 つのモック。生成対象外 |
 | [Pome.toml](examples/users/Pome.toml) | 例を動かすプロジェクト設定。生成対象外 |
 
-`success` は `"Kanaru"` を返すこと、`missing` は `UserNotFound` の発生とメッセージを検証する。2 件成功しても、Smithy プラグインの出力や実通信まで確認したことにはならない。
+`success` は `"Kanaru"` を返すこと、`missing` は `UserNotFound` の発生とメッセージを検証する。
+`offline` は操作名 `GetUser` と `Transport` を検証する。
+3 件成功しても、Smithy プラグインの出力や実通信まで確認したことにはならない。
 
 ## プラグインの受け入れテスト
 
@@ -47,8 +50,11 @@ MUnit の `EmelaPluginSuite` でサービス検出のテストを残す。各入
 
 - 汎用 HTTP ライブラリは Smithy と AWS への依存なしでビルドする。ローカルのエコーサーバーにバイト列 `00 FF 80` を送り、受信結果との完全一致を検証する。SDK 側でも CBOR と blob の本文が UTF-8 変換を経ずに届くことを検証する。
 - 7 プロトコルそれぞれで、生成したクライアントの送信内容、正常応答、モデルエラーを検証する。以下の GetUser は restJson1 の例。
-- AWS ランタイムを依存に含めない自作 API のクライアントをコンパイルする。AWS 向けには ClientConfig にテスト用 Provider を渡し、実際の認証情報を使わず署名処理との接続を検証する。
-- AWS の自動探索は環境変数、共有プロファイル、ECS、EC2 の取得元をそれぞれテスト用の値や応答に置き換えて検証する。
+- AWS ランタイムを依存に含めない自作 API のクライアントをコンパイルする。
+  AWS 向けには固定の認証情報と時計を使い、実際の AWS へ送信せずに検証する。
+  `sbt test` の後に `AWS_EMELA_RUNTIME=/path/to/aws-emela-runtime sh src/test/emela/verify.sh` を実行すると、通常の結合テストに加えて STS の署名、応答、期限切れ時の送信停止を検証する。
+  検証に使ったランタイムは `410fe69fdaad049936c406bbd0d1fd8dd1e4d234`。
+- AWS ランタイム側で、自動探索は環境変数、共有プロファイル、ECS、EC2 の取得元をそれぞれテスト用の値や応答に置き換えて検証する。
 
 ### 境界条件
 
@@ -59,31 +65,61 @@ MUnit の `EmelaPluginSuite` でサービス検出のテストを残す。各入
 | プロトコルの競合、複数宣言で選択なし、未対応の認証方式、ストリーム | 原因を明示し、契約のみの生成に切り替えない |
 | 同名サービスを個別生成、片方に `module: "admin_users"` | ファイル名、型 import が一致し、両 SDK の User を修飾名で参照できる |
 | `type` と `typeValue` が同じ構造体にある | エスケープ後の衝突を両方の member ID とともに報告 |
-| 同じ 400 の異なるモデルエラー | ヘッダー、本文の `__type`、`code` を別々に試し、該当するエラーに変換。識別子なしは ClientError |
+| 同じ 400 の異なるモデルエラー | ヘッダー、本文の `__type`、`code` を別々に試し、該当するエラーに変換。識別子なしは `UnknownServiceError(400, None)` |
 | 省略値、既定値、sparse の null、元の列挙値、jsonName | リクエストと応答を別々の固定データで比較。生成器自身の往復だけを正解にしない |
 | JSON timestamp、blob、浮動小数点数 | 1.25 秒を 1250 ms、`"AQI="` を 2 バイト、`"Infinity"` を正の無限大として変換 |
 | パス、クエリ、ヘッダー、本文、204 | 同一メンバーの二重送信なし。貪欲ラベルはスラッシュを保持、204 の空本文は Unit として処理 |
 
+### restJson1 のエラー処理
+
+生成した handler にテスト用の応答を渡し、`escape` でエラー型を検査する。
+`ClientError` の場合は元の操作名と下表の `kind` の全フィールドを照合する。
+送信前の失敗では送信 0 回、通信失敗と応答取得時は 1 回とする。
+
+| 入力・応答 | 期待結果 |
+| --- | --- |
+| 200、正常な user | `GetUserOutput` |
+| 200、user 欠落または JSON 不正 | `Decode(200)` |
+| 204、Unit 出力で空本文 | JSON 解析なしで `()` |
+| 404、ヘッダーで UserNotFound を識別、正常な message | `UserNotFound` とその message |
+| 404、同じヘッダーで JSON 不正または message 欠落 | `Decode(404)` |
+| 404、識別子なし、message あり | `UnknownServiceError(404, None)` |
+| 400、未知の `example.users#Other:details` | `UnknownServiceError(400, Some("Other"))` |
+| 503、識別ヘッダーなし、HTML 本文 | `UnknownServiceError(503, None)` |
+| 応答を取得できない通信失敗 | `Transport` |
+| 不正な接続先、空ラベル、入力の符号化失敗 | `Input` |
+| 認証情報の適用失敗、署名失敗 | `Auth` |
+
+設定時の `Auth.Provider[T]` の取得失敗は操作の呼び出し前に `Auth.ConfigError` として検証する。
+Unit 出力と認証が必要な操作は別モデルで検証する。
+識別子が競合する場合はヘッダー、`__type`、`code` の順で空文字列と文字列以外を飛ばし、先に選んだ未知の値を後続の既知の値で置き換えない。
+照合候補が曖昧な場合は照合処理を単体で検証し、`UnknownServiceError(status, Some(code))` を確認する。
+URL、認証情報、入力、本文、下位例外にテスト用の値を入れ、共通エラーに混入しないことも確認する。
+
 ## 生成結果の確認
 
-以下の手順は `Std.Http` 版の見本用。汎用 HTTP ライブラリの導入後は、テストプロジェクトの `Pome.toml` に直接利用する依存を追加し、`client_test.emel` を新しい通信 API に移植して同じ 5 ケースを実行する。現行の見本だけでは汎用ライブラリとの結合を確認できない。
-
-MUnit から [http.smithy](examples/users/http.smithy) だけを読み込み、[設定ファイル](examples/users/smithy-build.json) の `plugins.emela` を PluginContext に渡す。出力を検査してから、空の一時ディレクトリに manifest の 2 ファイルを書き出す。次の例で `GENERATED` はその出力先を指す。見本側の型とサービスをコピーしない。
+`sbt test` で `MockManifest` の出力を `target/generated` に保存する。
+下の手順では `smithy-emela-runtime` v0.1.0 と、HTTP の場合だけ `http-client-emela` v0.1.0 を使う。
+HTTP ライブラリの Node.js 実装が外部関数を使うため、テスト用 Pome ではこの依存に限って外部関数を許可する。
 
 ```sh
-set -eu
-: "${GENERATED:?Set GENERATED to the manifest root}"
-example=docs/examples/users
-work=$(mktemp -d)
-mkdir -p "$work/src" "$work/test"
-cp "$example/Pome.toml" "$work/"
-cp "$example/src/main.emel" "$work/src/"
-cp "$GENERATED/user_service_types.emel" "$GENERATED/user_service.emel" "$work/src/"
-cp "$example/client_test.emel" "$work/test/"
-emela check "$work"
-emela test "$work"
+sbt 'testOnly *EmelaPluginSuite'
+sh docs/examples/users/verify.sh
+sh src/test/emela/verify.sh
 ```
 
-契約の 2 件と HTTP の 5 件、計 7 件の成功を確認する。契約のみの入力では client_test.emel を配置せず 2 件を確認する。別モデルでも全生成モジュールを import して検証する。
+契約だけの生成で 3 件、HTTP 生成で同じ 3 件と HTTP の 7 件が成功することを確認する。
+HTTP テストはパスの符号化、送信回数、不正な入力、通信失敗、正常応答、モデルエラー、未知のエラー、復号失敗を検証する。
 
-`sbt test` で上表の生成テストも通す。ビルド設定やサービス登録が変わった場合は `sbt package` と JAR 内のサービス登録・実装クラスを確認する。実行可能な 7 件は GetUser の最小例を対象にしており、上表の全ケースと生成結果の検証がそろって完了となる。
+`testOnly` で生成テストを明示的に再実行すると、sbt が以前の成功をキャッシュしている場合も出力を更新できる。
+`src/test/emela/verify.sh` はプロトコルごとに独立したプロジェクトを作り、固定の送信期待値と応答を使う。
+`catalog` は JSON の型変換、URL、ヘッダー、バイナリ、204 応答、同じ 400 のエラー識別を検証する。
+`json_ten` と `json_eleven` は AWS JSON の対象名、Content-Type、本文、成功と失敗を検証する。
+
+REST XML と AWS Query、EC2 Query は XML の包絡とエラー、RPC v2 CBOR はバイト列とプロトコルヘッダーを検証する。
+`store` では名前空間、属性、平坦化したリスト、CBOR の時刻タグを検査する。
+最後に Node.js のローカルサーバーで生成 SDK から送った blob と CBOR のバイト列を比較する。
+XML と CBOR の処理上限は本文 16 MiB、深さ 128 に固定している。
+
+`bearer` は設定作成時のトークン検証、認証が不要な操作、認証ヘッダーの重複、設定の再利用を確認する。
+`docs/examples/users/verify.sh` では同名のサービスと型を持つ SDK を同じアプリから呼び分け、再帰参照や名前の衝突を含む生成契約も型検査する。

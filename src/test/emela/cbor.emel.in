@@ -1,0 +1,23 @@
+
+@test
+fn cbor_protocol() {
+  headers = [("smithy-protocol", "rpc-v2-cbor")]
+  body = Bytes.hex("a16475736572a262696463612b62646e616d65626f6b")
+  (result, server) = run_case(200, body, headers)
+  assert(result == "ok")
+  server.sent match {
+    [req] -> {
+      assert(req.method == Request.Post && req.url == "https://example.test/api/service/UserService/operation/GetUser")
+      assert(req.headers == [("Smithy-Protocol", "rpc-v2-cbor"), ("Accept", "application/cbor"), ("Content-Type", "application/cbor")])
+      assert(req.body == Bytes.hex("a162696463612b62"))
+    }
+    _ -> assert(False)
+  }
+  err = Bytes.hex("a2665f5f74797065781a6578616d706c652e757365727323557365724e6f74466f756e64676d65737361676564676f6e65")
+  (reason, _) = run_case(400, err, headers)
+  assert(reason == "missing gone")
+  (bad, _) = run_case(200, body, [])
+  assert(bad == "client-error")
+  (other, _) = run_case(201, body, headers)
+  assert(other == "client-error")
+}
