@@ -20,13 +20,9 @@ object AwsPome:
        |
        |[dependencies]
        |${dependency}"github.com/kanaru0928/smithy-emela-runtime" = "v0.1.0"
-       |"github.com/kanaru0928/aws-emela-runtime" = "v0.1.0"
+       |"github.com/kanaru0928/aws-emela-runtime" = "v0.2.0"
        |"github.com/kanaru0928/http-client-emela" = "v0.1.0"
        |
-       |[replace]
-       |"github.com/kanaru0928/aws-emela-runtime" = { path = "../target/aws-emela-runtime" }
-       |"github.com/kanaru0928/aws-emela-runtime/sigv4" = { path = "../target/aws-emela-runtime/sigv4" }
-       |
        |[external]
-       |allow = ["github.com/kanaru0928/aws-emela-runtime/sigv4", "github.com/kanaru0928/http-client-emela"]
+       |allow = ["github.com/kanaru0928/aws-emela-runtime", "github.com/kanaru0928/aws-emela-runtime/sigv4", "github.com/kanaru0928/http-client-emela"]
        |""".stripMargin

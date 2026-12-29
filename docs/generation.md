@@ -66,7 +66,7 @@ AWS のモデルと trait 定義を読み込んだ上で、`plugins.emela` に�
 `protocol` を指定した場合の検証と `operations` で対象を絞り込む方法は通常の生成と同じ。
 
 通常の生成で SigV4 の対象を [7 操作](design.md#aws-sigv4) に限定する制約を外し、操作ごとに認証方式を選ぶ。
-生成したクライアントは `aws-emela-runtime` の未公開の拡張を必要とする。
+生成したクライアントは `aws-emela-runtime` v0.2.0 以降を必要とする。
 ストリーミングの blob は全体をバッファに保持する。
 EventStream を使う操作は `effect` に含めるが、HTTP handler はリクエストを送信せずに `ClientError` の `Input` を返す。
 対象モデルの版と操作数は[一括生成の手順](aws-generation.md)を参照。
@@ -81,7 +81,7 @@ EventStream を使う操作は `effect` に含めるが、HTTP handler はリク
 パッケージ名は `github.com/kanaru0928/aws-sdk-emela/<pomeService>`、ルートモジュール名は `Aws` とハイフン区切りの各語の先頭を大文字にした名前を連結する。
 既存の公開名に合わせて、`dynamodb` は `AwsDynamoDb`、`cloudwatch` は `AwsCloudWatch` とする。
 XML と Query の場合は `xml-emela`、RPC v2 CBOR の場合は `cbor-emela` を直接依存に追加する。
-生成先の親ディレクトリにある `target/aws-emela-runtime` をランタイムと署名用 Pome の参照元にする。
+ランタイムは公開タグの `aws-emela-runtime` v0.2.0 を依存に指定する。
 
 ## 出力モジュールの指定
 
